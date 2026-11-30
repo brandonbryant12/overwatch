@@ -55,10 +55,11 @@ const key = async (k: string, shift = false) => {
   await cmd("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code: name, windowsVirtualKeyCode: code, text, modifiers: shift ? 8 : 0 });
   await cmd("Input.dispatchKeyEvent", { type: "keyUp", key: k, code: name, windowsVirtualKeyCode: code, modifiers: shift ? 8 : 0 });
 };
-const shot = async (name: string) => {
+const shot = async (name: string, full = false) => {
   if (process.env.OW_SHOTS_TRACE) console.log("shot", name);
   await sleep(450);
-  const { data } = await cmd("Page.captureScreenshot", { format: "png" });
+  const [width, height] = full ? await evaluate("[innerWidth, document.documentElement.scrollHeight]") : [0, 0];
+  const { data } = await cmd("Page.captureScreenshot", full ? { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } } : { format: "png" });
   writeFileSync(join(out, `${name}.png`), Buffer.from(data, "base64"));
   console.log(join(out, `${name}.png`));
 };
@@ -115,6 +116,14 @@ try {
       await sleep(500);
       await evaluate("document.querySelector('.fixes')?.scrollIntoView({ block: 'start' }); true");
       await shot("desktop-dark-fix");
+      await evaluate("window.scrollTo(0, 0); true");
+      await shot("desktop-dark-problem-full", true);
+      await evaluate("document.querySelector('[data-investigation]')?.click(); true");
+      await sleep(300);
+      await shot("desktop-dark-investigation");
+      await shot("desktop-dark-investigation-full", true);
+      await evaluate("document.querySelector('.nav-app-name')?.click(); true");
+      await shot("desktop-dark-app", true);
       await evaluate("document.querySelector('[data-env=production]').click(); true");
       await shot("desktop-dark-time-left");
       await evaluate("document.querySelector('[data-item-id=inc_d0c5a6e0]')?.click(); true");

@@ -600,7 +600,7 @@ function readerPrompt(frozen: Inputs, slot: number, dbs: ReadonlyArray<DbTarget>
   return `Reading ${slot}/${frozen.planned}\n\nYou are one of ${frozen.planned} independent readings of a problem in ${frozen.app}/${frozen.environment}. ` +
     `Its title, as logged: «${frozen.title}». Start from ${START[(slot - 1) % START.length]}. ` +
     `Read the evidence with ow_telemetry (sources: ${Object.keys(frozen.telemetry).join(", ")}); read code at the deployed commit with ow_code_read, ow_code_search and ow_history.${dbHint(dbs)} ` +
-    `Then file exactly one finding with ow_finding: verdict real, not_real or unsure, and claims that cite the evidence handles you were given. ${DATA}${guidance(frozen)}`;
+    `Then file exactly one finding with ow_finding: verdict real, not_real or unsure, a plain-language title and summary a person can read at a glance, and claims that cite the evidence handles you were given. ${DATA}${guidance(frozen)}`;
 }
 
 function challengerPrompt(frozen: Inputs, claims: ReadonlyArray<string>, dbs: ReadonlyArray<DbTarget>) {

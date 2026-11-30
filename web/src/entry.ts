@@ -6,7 +6,7 @@ import { Clock, Effect, Layer, Option, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { KeyValueStore } from "effect/persistence";
 import { Runtime } from "foldkit";
-import { AppLayer, AppModel, AppProps, init, subscriptions, Theme, update, view } from "./App.ts";
+import { AppLayer, AppMessage, AppModel, AppProps, init, subscriptions, Theme, update, view } from "./App.ts";
 
 /** Which groups the owner opened or closed last time; Working and Quiet start closed. */
 const Remembered = Schema.fromJsonString(Schema.Struct({
@@ -65,7 +65,15 @@ const HttpClient = FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchH
 const application = Runtime.makeApplication({
   Model: AppModel,
   Flags: AppProps,
-  init,
+  init: (flags, url) => init(flags, url),
+  // Back, forward and links inside the page move it; the page writes the address itself (`SetUrl` in App.ts).
+  routing: {
+    onUrlChange: (url) => AppMessage.ChangedUrl({ hash: Option.getOrElse(url.hash, () => "") }),
+    onUrlRequest: (request) =>
+      request._tag === "Internal"
+        ? AppMessage.RequestedUrl({ hash: Option.getOrElse(request.url.hash, () => ""), href: "" })
+        : AppMessage.RequestedUrl({ hash: null, href: request.href }),
+  },
   update,
   view,
   subscriptions,

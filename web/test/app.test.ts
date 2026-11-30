@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Story } from "foldkit";
 import { freshness } from "../freshness.mjs";
-import { Act, AppMessage, type AppModel, init, ReadItem, Remember, RevealEvidence, ScrollToTop, Undo, update, WaitBeforeClearCopyFeedback, WaitBeforeDismissal, WaitBeforeSeen } from "../src/App.ts";
+import { Act, AppMessage, type AppModel, init, ReadItem, Remember, RevealEvidence, ScrollToTop, SetUrl, Undo, update, WaitBeforeClearCopyFeedback, WaitBeforeDismissal, WaitBeforeSeen } from "../src/App.ts";
 import * as Dock from "../src/components/Dock.ts";
 import * as Inbox from "../src/components/Inbox.ts";
 import * as Stage from "../src/components/Stage.ts";
@@ -56,7 +56,9 @@ test("done removes the row at once, moves focus to the next and u restores it in
     start,
     message(AppMessage.ReceivedSnapshot({ snapshot: snapshot(5, ["a", "b"], [a, b]), at: at(10) })),
     message(AppMessage.PressedKey({ command: "next" })),
-    Command.expectExact(WaitBeforeSeen({ id: "a", n: 1 }), ReadItem({ id: "a", seq: 5 }), Inbox.RevealRow({ id: "a" }), Dock.LoadTarget({ subject: "a" })),
+    // A step through the inbox replaces the address rather than adding to the history.
+    Command.expectExact(WaitBeforeSeen({ id: "a", n: 1 }), SetUrl({ hash: "#/problems/a", replace: true }), ReadItem({ id: "a", seq: 5 }), Inbox.RevealRow({ id: "a" }), Dock.LoadTarget({ subject: "a" })),
+    Command.resolve(SetUrl, AppMessage.CompletedSetUrl()),
     reads("a", 5),
     expect((s) => assert.equal(s.focus, "a")),
     // Held in focus, a row already seen is not marked again.
@@ -65,7 +67,8 @@ test("done removes the row at once, moves focus to the next and u restores it in
     message(AppMessage.PressedKey({ command: "done" })),
     Command.expectExact(Act({ id: "a", body: { action: "done" }, basis: 1, before: ["a", "b"] })),
     Command.resolve(Act, AppMessage.SucceededAct({ id: "a", before: ["a", "b"], action: "done", decided, at: at(40) })),
-    Command.expectExact(WaitBeforeDismissal({ n: 1 }), WaitBeforeSeen({ id: "b", n: 2 }), ReadItem({ id: "b", seq: 7 }), Inbox.RevealRow({ id: "b" }), Dock.LoadTarget({ subject: "b" })),
+    Command.expectExact(WaitBeforeDismissal({ n: 1 }), WaitBeforeSeen({ id: "b", n: 2 }), SetUrl({ hash: "#/problems/b", replace: true }), ReadItem({ id: "b", seq: 7 }), Inbox.RevealRow({ id: "b" }), Dock.LoadTarget({ subject: "b" })),
+    Command.resolve(SetUrl, AppMessage.CompletedSetUrl()),
     expect((s) => {
       assert.deepEqual(s.shown?.needsYou, ["b"]);
       assert.equal(s.focus, "b");
@@ -77,6 +80,7 @@ test("done removes the row at once, moves focus to the next and u restores it in
     message(AppMessage.PressedKey({ command: "undo" })),
     expect((s) => assert.deepEqual(s.actions, [])),
     Command.resolve(Undo, AppMessage.SucceededUndo({ id: "a", decided: { ...snapshot(8, ["a", "b"], [a, b]), action: { seq: 8 } }, at: at(50) })),
+    Command.resolve(SetUrl, AppMessage.CompletedSetUrl()),
     reads("a", 8),
     expect((s) => {
       assert.deepEqual(s.shown?.needsYou, ["a", "b"]);
@@ -119,13 +123,15 @@ test("ClickedOverview returns to the board without reload; ClickedMarkCaughtUp p
     start,
     message(AppMessage.ReceivedSnapshot({ snapshot: snapshot(5, ["a"], [a]), at: at(10) })),
     message(AppMessage.PressedKey({ command: "next" })),
+    Command.resolve(SetUrl, AppMessage.CompletedSetUrl()),
     reads("a", 5),
     Command.resolve(WaitBeforeSeen, AppMessage.ElapsedSeenWait({ id: "a", n: 1 })),
     expect((s) => assert.equal(s.focus, "a")),
-    // Overview button clears focus and scrolls to top.
+    // Home clears focus, scrolls to top and puts home in the address as a new history entry.
     message(AppMessage.ClickedOverview()),
-    Command.expectExact(ScrollToTop()),
+    Command.expectExact(ScrollToTop(), SetUrl({ hash: "#/", replace: false })),
     Command.resolve(ScrollToTop, AppMessage.CompletedScrollToTop()),
+    Command.resolve(SetUrl, AppMessage.CompletedSetUrl()),
     expect((s) => assert.equal(s.focus, null)),
     // Mark caught up saves seq + atMs in KeyValueStore and resets the window to "since".
     message(AppMessage.ToggledWhatsNewWindow()),
@@ -184,5 +190,39 @@ test("handle jump command reveals evidence and copy handoff shows auto-clearing 
       assert.equal(s.copyFeedback.shown, false);
       assert.equal(s.toast.shown, false);
     }),
+  );
+});
+
+test("the address carries the place: links, back and forward move the page; the page writes the address it moves to", () => {
+  const a = incident("a", "checkout timeout");
+  const opened = init(
+    { initialTheme: null, initialCollapsed: { needsYou: false, new: false, working: true, quiet: true }, now: at(0) },
+    { hash: { _tag: "Some", value: "/problems/a/investigations/job_1" } as never },
+  ).model;
+  assert.equal(opened.focus, "a", "a link to an investigation opens its problem");
+  assert.equal(opened.investigation, "job_1");
+  story(
+    update,
+    given(opened),
+    message(AppMessage.ReceivedSnapshot({ snapshot: snapshot(5, ["a"], [a]), at: at(10) })),
+    Command.resolve(ReadItem, AppMessage.FailedReadItem({ id: "a" })),
+    // Back to an environment: the browser already shows that address, so the page writes none.
+    message(AppMessage.ChangedUrl({ hash: "#/apps/shop/prod" })),
+    expect((s) => {
+      assert.equal(s.focus, "env:shop/prod");
+      assert.equal(s.investigation, null);
+    }),
+    Command.expectExact(Inbox.RevealRow({ id: "env:shop/prod" }), Dock.LoadTarget({ subject: "env:shop/prod" })),
+    Command.resolve(Inbox.RevealRow, Inbox.Message.CompletedMount({ name: "RevealRow" })),
+    Command.resolve(Dock.LoadTarget, Dock.Message.FailedTarget({ subject: "env:shop/prod" })),
+    // A link to an app inside the page: a new history entry, and the page starts at the top.
+    message(AppMessage.RequestedUrl({ hash: "#/apps/shop", href: "" })),
+    expect((s) => {
+      assert.equal(s.focus, null);
+      assert.equal(s.app, "shop");
+    }),
+    Command.expectExact(SetUrl({ hash: "#/apps/shop", replace: false }), ScrollToTop()),
+    Command.resolve(SetUrl, AppMessage.CompletedSetUrl()),
+    Command.resolve(ScrollToTop, AppMessage.CompletedScrollToTop()),
   );
 });

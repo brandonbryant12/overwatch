@@ -33,6 +33,8 @@ export interface VisualLensViewOptions {
   readonly mode: LensMode;
   readonly loading: boolean;
   readonly canGenerate: boolean;
+  /** A heading in place of the lens's own title; its summary is then left out (the page already says it). */
+  readonly heading?: string;
 }
 
 const HandleChip = <M>(h: H<M>, handle: string | null | undefined, valid: ReadonlySet<string>, onSelect: (handle: string) => M) => {
@@ -293,25 +295,25 @@ const renderBlock = <M>(h: H<M>, block: LensBlock, valid: ReadonlySet<string>, n
 };
 
 export const VisualLens = <M>(h: H<M>, options: VisualLensViewOptions, handlers: VisualLensHandlers<M>) => {
-  const { lens, validation, validHandles, hasAi, mode, loading, canGenerate } = options;
+  const { lens, validation, validHandles, hasAi, mode, loading, canGenerate, heading } = options;
   if (lens.blocks.length === 0) return null;
+  const pieces = (n: number) => `${n} piece${n === 1 ? "" : "s"} of evidence`;
   const originText = loading
-    ? "Generating lens…"
+    ? "An agent is drawing it…"
     : lens.source === "ai"
     ? validation.grounded
-      ? `AI lens · ${validation.verified.length} handle${validation.verified.length === 1 ? "" : "s"} verified`
-      : `AI lens · ${validation.ungrounded.length} unverified ref${validation.ungrounded.length === 1 ? "" : "s"}`
-    : validation.verified.length > 0
-    ? `Derived · ${validation.verified.length} handle${validation.verified.length === 1 ? "" : "s"}`
-    : "Derived from snapshot";
+      ? `Drawn by an agent from ${pieces(validation.verified.length)}`
+      : `Drawn by an agent; ${validation.ungrounded.length} reference${validation.ungrounded.length === 1 ? "" : "s"} could not be checked`
+    : "Drawn by Overwatch from what it stored";
   const onSelectHandle = (handle: string) => (validHandles.has(handle) && handlers.onJumpHandle ? handlers.onJumpHandle(handle) : handlers.onCopyHandle(handle));
+  const showingAi = lens.source === "ai";
 
   return el(
     h,
     "section",
     {
       class: ["panel", "lens-card", lens.source === "ai" && "lens-ai", !validation.grounded && "lens-partial", loading && "lens-loading"],
-      attrs: { "data-lens": lens.source, "aria-label": lens.title, "aria-busy": loading ? "true" : undefined },
+      attrs: { "data-lens": lens.source, "aria-label": heading ?? lens.title, "aria-busy": loading ? "true" : undefined },
     },
     el(
       h,
@@ -321,8 +323,7 @@ export const VisualLens = <M>(h: H<M>, options: VisualLensViewOptions, handlers:
         h,
         "div",
         { class: "lens-title-wrap" },
-        el(h, "span", { class: "lens-icon" }, LensIcon(h)),
-        el(h, "h3", {}, lens.title),
+        el(h, heading ? "h2" : "h3", { class: heading ? "block-title" : "" }, heading ?? lens.title),
         el(h, "span", { class: ["lens-origin", !validation.grounded && !loading && "warn", loading && "generating"] }, originText),
       ),
       el(
@@ -332,28 +333,13 @@ export const VisualLens = <M>(h: H<M>, options: VisualLensViewOptions, handlers:
         hasAi && handlers.onSwitchMode
           ? el(
             h,
-            "div",
-            { class: "segmented lens-toggle", attrs: { role: "radiogroup", "aria-label": "Lens source" } },
-            el(
-              h,
-              "button",
-              {
-                class: mode !== "derived" ? "active" : "",
-                attrs: { type: "button", role: "radio", "aria-checked": String(mode !== "derived"), "data-lens-mode": "ai" },
-                on: [h.OnClick(handlers.onSwitchMode("ai"))],
-              },
-              "AI",
-            ),
-            el(
-              h,
-              "button",
-              {
-                class: mode === "derived" ? "active" : "",
-                attrs: { type: "button", role: "radio", "aria-checked": String(mode === "derived"), "data-lens-mode": "derived" },
-                on: [h.OnClick(handlers.onSwitchMode("derived"))],
-              },
-              "Derived",
-            ),
+            "button",
+            {
+              class: "text-button",
+              attrs: { type: "button", "data-lens-mode": showingAi ? "derived" : "ai" },
+              on: [h.OnClick(handlers.onSwitchMode(showingAi ? "derived" : mode === "derived" ? "ai" : "auto"))],
+            },
+            showingAi ? "Show Overwatch's version" : "Show the agent's version",
           )
           : null,
         canGenerate && handlers.onGenerateAi
@@ -361,18 +347,17 @@ export const VisualLens = <M>(h: H<M>, options: VisualLensViewOptions, handlers:
             h,
             "button",
             {
-              class: ["lens-gen-btn", loading && "loading"],
-              attrs: { type: "button", "data-action": "lens", title: "Generate or refresh AI visual lens (g)" },
+              class: ["text-button", loading && "loading"],
+              attrs: { type: "button", "data-action": "lens", title: "g" },
               on: [h.Disabled(loading), h.OnClick(handlers.onGenerateAi())],
             },
             loading ? el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }) : null,
-            loading ? "Generating lens…" : hasAi ? "Refresh lens " : "AI lens ",
-            !loading && el(h, "kbd", {}, "g"),
+            loading ? "Drawing…" : hasAi ? "Draw it again" : "Ask an agent to draw it",
           )
           : null,
       ),
     ),
-    el(h, "p", { class: "lens-summary" }, lens.summary),
+    heading ? null : el(h, "p", { class: "lens-summary" }, lens.summary),
     el(
       h,
       "div",

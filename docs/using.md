@@ -7,29 +7,48 @@ picture and contacts nothing.
 
 ## The page
 
-One screen answers "is anything wrong, and what needs me":
+The page answers, in this order: are my apps healthy, does anything need me, how is this app or environment doing,
+and what is this problem. Each page opens with a sentence; detail sits below. Every page has its own address, so a
+link, a reload, back and forward land on the same place (`#/apps/shop/production`, `#/problems/<id>`,
+`#/problems/<id>/investigations/<job>`; see [design.md](design.md)).
 
-- **The environments strip** across the top: each environment is checked and quiet, needs a look, checked in part,
-  not checked recently, or signed out, with a glyph and words, never colour alone. Click one to put it in focus.
-- **The inbox** on the left, in four groups the service decides. *Needs you*: active errors in production that nobody
-  has decided about. *New*: everything else that is active. *Working*: problems with a request queued for an agent.
-  *Quiet*: problems that stopped by rule (three fully measured intervals with nothing new). Working and Quiet start
-  folded; the page remembers which groups you opened, per browser. Rows never move while you look: new and returned
-  rows wait behind **N new**, and rows that only changed group behind **N moved**, until you press `r`. Your own actions take effect at once. A row's bars are its last 24 hours by the hour; `42+×` means the
-  count is a lower bound.
-- **The focus stage** in the middle, where you decide. For a problem, in this order: the investigation's verdict with
-  how the readings voted and what the challenger did (an agreed verdict, a disagreement and an undecided result each
-  look different); the cause and each claim with the evidence it cites, the actual lines or code, readable in place;
-  what was ruled out and what was not checked; the deploy it started after, when known; counts, sources and whether
-  the total is exact or a lower bound; your questions with their answers; your corrections; then history. For an
-  environment or a source: its sources, their repair commands, readings, gauges and coverage.
+- **The sidebar**, always on screen. **Apps** first: each app with its environments, each environment's health in a
+  word (Healthy, *N* errors, Partly checked, Not checked lately, Signed out), time left on its capacity and a staging
+  note when its release shows a new problem. Click an app or environment to open its page. **Inbox** below, in four
+  groups the service decides. *Needs you*: active errors in production that nobody has decided about. *New*:
+  everything else that is active. *Working*: problems with a request queued for an agent. *Quiet*: problems that
+  stopped by rule (three fully measured intervals with nothing new). Working and Quiet start folded; the page
+  remembers which groups you opened, per browser. Rows never move while you look: new and returned rows wait behind
+  **N new**, and rows that only changed group behind **N moved**, until you press `r`. Your own actions take effect
+  at once. A row shows the problem's headline, where it is, its count (`42+×` means a lower bound) and when it was
+  last seen.
+- **Home**: one sentence on health ("Production needs a look, and qa is signed out."), each app's environments as
+  cards (health, the revision running, the worst open problems), *What changed* since you marked yourself caught up
+  (or in the last day), and *Coming up* (capacity running out within a day, staging against production, recent
+  commits).
+- **An app**: its environments side by side, every open problem in it, its recent commits.
+- **An environment**: its health in a sentence and the revision it runs, its open problems (and those you put away,
+  folded), time left, staging against production, recent activity, its sources with repair commands, gauges, how
+  Overwatch treats it, and recent reads. A **source** page shows whether it is read and its readings.
+- **A problem**, in the order you need it: the headline (the investigating agents' words when there are any, else
+  the log line without its level word), how often and since when, and the log line itself; what you can do (Done,
+  Later, Mute; Prepare a fix when one is allowed, Investigate, Open in OpenCode; More for the rest); *What is
+  happening* (the agents' summary, who it affects, the suggested next step); *How Overwatch knows* (the latest verdict
+  in words and every investigation, each opening its own page); *Fix* (the change taken from Git, how it was verified,
+  and the button that opens the draft pull request); *What has happened*, oldest first, in sentences (first seen,
+  investigations, your decisions and questions, fixes and pull requests); your questions with their answers; and the
+  evidence as a picture, folded. Facts, the last 24 hours, its sources and your corrections sit on the side.
+- **An investigation**: its conclusion and how it was reached, each agent's verdict and cause with the claims and the
+  exact evidence it cited, what it ruled out and did not check, the challenger's attempt to disprove it, and the rule
+  code uses to decide.
 - **The bar** at the bottom, the one place to find or ask: with something in focus, Enter asks about it
   (Shift+Enter in a new request); with nothing in focus, Enter opens the finder. A question is stored and queued, and
-  shown on its item under *Questions* as queued, then the agent's answer appears in the same place. A second Enter while a question is on its way does nothing, and a late reply never clears what you
-  typed since. Environments and their sources can be put in focus and asked about too (click a source's name).
-- **Its own clock for measurements too.** Each cell knows when its readings were last measured and how long they
-  stay fresh, and ages them on the page's clock: a live connection with a quiet heartbeat cannot keep a cell green
-  once its measurements are old.
+  shown on its problem under *Your questions* as queued, then the agent's answer appears in the same place. A second
+  Enter while a question is on its way does nothing, and a late reply never clears what you typed since.
+  Environments and their sources can be asked about too.
+- **Its own clock for measurements too.** Each environment knows when its readings were last measured and how long
+  they stay fresh, and ages them on the page's clock: a live connection with a quiet heartbeat cannot keep an
+  environment healthy once its measurements are old.
 - **Seen** means looked at: a row counts as seen after it has held focus for about a second and a half, or when you
   act on it; moving past it with `j` does not. The page shows where a prompt will go before you send it.
 

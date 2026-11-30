@@ -6,7 +6,8 @@ import { Effect, Schema, Stream } from "effect";
 import { Snapshot } from "../domain/Overwatch.ts";
 import * as m from "../model.ts";
 import { Command, CompletedMount, defineView, Dom, el, emit, type H, Mount, type Step, TaggedEnum } from "../ui.ts";
-import { ClearIcon, SeverityGlyph, Spark } from "./Glyphs.ts";
+import { headlineOf } from "../story.ts";
+import { ClearIcon } from "./Glyphs.ts";
 
 const Group = Schema.Literals(m.GROUPS);
 const Rows = Schema.Array(Schema.String);
@@ -76,7 +77,7 @@ export const RevealRow = Command.define("RevealRow", {
 });
 
 const EMPTY: Record<m.Group, string> = {
-  needsYou: "No production error waits for you",
+  needsYou: "Nothing is waiting for you",
   new: "Nothing new",
   working: "No agent work queued",
   quiet: "Nothing has gone quiet",
@@ -92,34 +93,32 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
     const group = (i.group ?? "") as m.Group;
     const left = !(snapshot.inbox.groups[group] ?? []).includes(id);
     const why = i.returned != null && i.way == null ? el(h, "div", { class: ["why", "back"] }, i.returned.reason)
-      : i.group === "working" ? el(h, "div", { class: ["why", "working"] }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), "Queued for an agent")
-      : i.group === "quiet" ? el(h, "div", { class: ["why", "quiet"] }, "Quiet: nothing new for three checked intervals")
+      : i.group === "working" ? el(h, "div", { class: ["why", "working"] }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), "An agent is on it")
       : null;
     return el(
       h,
       "div",
       {
         class: ["row", `sev-${i.severity}`, focus === id && "focused", unseen && "unseen", left && "left"],
-        attrs: { "data-item-id": id, role: "option", "aria-selected": String(focus === id) },
+        attrs: { "data-item-id": id, role: "option", "aria-selected": String(focus === id), title: i.title },
         on: [h.Key(id), h.OnClick(Message.ClickedRow({ id }))],
       },
-      el(h, "span", { class: "sev", attrs: { title: i.severity } }, SeverityGlyph(h, i.severity)),
+      el(h, "span", { class: "sev-dot", attrs: { "aria-label": i.severity === "error" ? "error" : i.severity === "warn" ? "warning" : i.severity } }),
       el(
         h,
         "div",
         { class: "row-body" },
-        el(h, "div", { class: "title" }, i.title),
+        el(h, "div", { class: "title" }, headlineOf(i)),
         el(
           h,
           "div",
           { class: "meta" },
-          el(h, "span", { class: "place" }, `${i.app} / ${i.environment}`),
-          el(h, "span", { class: ["count", !i.exact && "bound"], attrs: { title: i.exact ? "exact" : "at least: part of the time was not fully read" } }, m.countText(i.count, i.exact)),
+          el(h, "span", { class: "place" }, `${i.app} ${i.environment}`),
+          el(h, "span", { class: ["count", !i.exact && "bound"], attrs: { title: i.exact ? "exact count" : "at least: part of the time was not fully read" } }, m.countText(i.count, i.exact)),
           el(h, "span", {}, m.ago(i.lastMs, snapshot.atMs)),
         ),
         why,
       ),
-      Spark(h, i.spark),
     );
   };
 
@@ -163,7 +162,7 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
           { class: "empty-inbox" },
           ClearIcon(h),
           el(h, "b", {}, "Nothing needs you"),
-          el(h, "span", {}, "New problems appear here as they are counted. The strip above says what was checked."),
+          el(h, "span", {}, "New problems appear here as they are counted."),
         ),
       ];
     }
@@ -178,7 +177,7 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
       h,
       "div",
       { class: "rail-head" },
-      el(h, "h1", {}, "Inbox"),
+      el(h, "h2", { class: "side-title" }, "Inbox"),
       el(
         h,
         "button",

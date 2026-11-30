@@ -92,7 +92,7 @@ export const seedDemo = Effect.gen(function* () {
     const text = s("2026-11-24T09:12:04Z WARN cache warm-up took 2.1s at start (logged daily since last month)");
     yield* w.run("INSERT INTO evidence (handle, run_id, session_id, source, text, ordinal) VALUES (?, ?, 'ses_d0c3f00d000000000001', 'pods', ?, 1)", s(handle), s(run), text);
     const claims = [{ statement: "The warning predates the current release and its rate is unchanged.", pieces: [{ handle, source: "pods", text }] }];
-    const body = { cause: "Slow cache warm-up at start, as every day since last month", ruled_out: ["the a1b2c3d release"], not_checked: [], next_check: "Watch the warm-up time after the next deploy", impact: "none", affected: [], since: null, status: "investigated" };
+    const body = { title: "Slow cache warm-up at start-up, harmless and old", summary: "Staging takes about 2 seconds to warm its cache when a pod starts. It has done this every day since last month and nothing waits on it, so it is noise rather than a problem.", cause: "Slow cache warm-up at start, as every day since last month", ruled_out: ["the a1b2c3d release"], not_checked: [], next_check: "Watch the warm-up time after the next deploy", impact: "none", affected: [], since: null, status: "investigated" };
     yield* w.run("INSERT INTO findings (id, run_id, verdict, claims, code, body) VALUES ('f_d0c3f00d0000000000000001', ?, 'not_real', ?, ?, ?)", s(run), json(claims), json({ expected: "a1b2c3d4e5f6", read: "a1b2c3d4e5f6", deployed: true }), json(body));
     const filed = yield* w.event("finding", s("inc_d0c3f00d"), { id: "f_d0c3f00d0000000000000001", verdict: "not_real", demo: true });
     yield* afterFinding(w, "inc_d0c3f00d", filed, "not_real"); }));
@@ -147,10 +147,11 @@ export const seedDemo = Effect.gen(function* () {
     yield* w.run("UPDATE jobs SET state = 'completed' WHERE id = (SELECT job_id FROM asks WHERE key = 'rk_d0c3f00d0000000000000002')");
     yield* w.event("answered", s("inc_d0c3f00d"), { askSeq: 0, sessionId: "ses_d0c3f00d000000000002", answer, demo: true }); })); });
 
-type Spec = { subject: string; tag: string; title: string; lines: string[]; diff: string; votes: Array<[string, string, string, string]>; upheld: string; db?: string };
+type Spec = { subject: string; tag: string; title: string; told: [string, string, string, string]; lines: string[]; diff: string; votes: Array<[string, string, string, string]>; upheld: string; db?: string };
 /** The production timeout: three readings (two real, one dissent) and a challenger that upheld. */
 const TIMEOUT: Spec = {
   subject: "inc_d0c4ab11", tag: "d0c4ab11", title: "ERROR checkout: payments timeout after 300ms",
+  told: ["Card payments time out since the a1b2c3d release", "Since a1b2c3d went to production, checkout gives the payment provider 300 ms instead of 3 seconds. The provider usually answers in 400 to 900 ms, so about one payment in six fails and the customer sees an error.", "Customers cannot pay at checkout", "Restore timeout_ms to 3000 and watch the failure rate"],
   lines: ["ERROR checkout: payments timeout after 300ms (POST /v2/authorize, attempt 1)", "ERROR checkout: payments timeout after 300ms (POST /v2/authorize, attempt 2)"],
   diff: "config/payments.yaml @ a1b2c3d\n- timeout_ms: 3000\n+ timeout_ms: 300",
   db: JSON.stringify([{ state: "active", wait_event: "ClientRead", count: 14, max_ms: 312 }, { state: "idle in transaction", wait_event: "Lock", count: 3, max_ms: 890 }]),
@@ -162,6 +163,7 @@ const TIMEOUT: Spec = {
 /** The connection pool: three of three real, upheld, observed. Eligible, so it has a draft fix. */
 const POOL: Spec = {
   subject: "inc_d0c0db05", tag: "d0c0db05", title: "ERROR orders: no free database connection (pool of 5 exhausted)",
+  told: ["Orders wait for a database connection after the pool shrank", "The a1b2c3d release lowered the orders database pool from 20 connections to 5. At busy moments up to 41 requests queue for those 5, and the ones that wait too long fail.", "Some orders fail at busy times", "Restore pool_size to 20 and watch the waiting count"],
   lines: ["ERROR orders: no free database connection (pool of 5 exhausted, 41 waiting)", "ERROR orders: no free database connection (pool of 5 exhausted, 38 waiting)"],
   diff: 'config/database.json @ a1b2c3d\n- "pool_size": 20,\n+ "pool_size": 5,',
   votes: [
@@ -193,7 +195,7 @@ const investigated = Effect.fnUntraced(function* (spec: Spec) {
         yield* w.run("INSERT INTO origins (handle, origin) VALUES (?, 'telemetry')", s(handle));
         pieces.push({ handle, source: "db:primary", text: spec.db });
       }
-      const body = { cause, ruled_out: verdict === "real" ? ["provider outage (status page green)", "database latency"] : [], not_checked: ["the provider's own logs"], next_check: "Restore timeout_ms to 3000 and watch the rate", impact: "checkout payments fail", affected: ["shop/production"], since: null, status: "investigated" };
+      const body = { ...(verdict === "real" ? { title: spec.told[0], summary: spec.told[1] } : {}), cause, ruled_out: verdict === "real" ? ["provider outage (status page green)", "database latency"] : [], not_checked: ["the provider's own logs"], next_check: spec.told[3], impact: spec.told[2], affected: ["shop/production"], since: null, status: "investigated" };
       yield* w.run("INSERT INTO findings (id, run_id, verdict, claims, code, body) VALUES (?, ?, ?, ?, ?, ?)", s(finding), s(run), s(verdict), json([{ statement, pieces }]), json(code), json(body));
       yield* w.run("INSERT INTO work (id, job_id, kind, slot, priority, state, run_id, seq) VALUES (?, ?, 'reading', ?, 1, 'done', ?, ?)", s(`wk_${spec.tag}${n}`), s(job), n + 1, s(run), seq);
       readings.push({ slot: n + 1, sessionId: session, verdict: verdict as "real" | "not_real", findingId: finding, reason: null, telemetry: kind !== "code", observed: kind === "code" ? [] : lines });

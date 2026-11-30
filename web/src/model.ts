@@ -194,13 +194,28 @@ export function pendingLabel({ arrivals, moved }: Pick<Staged, "arrivals" | "mov
 export const SEEN_AFTER_MS = 1500;
 
 export const HEALTH_LABEL: Record<string, string> = {
-  quiet: "Checked and quiet",
+  quiet: "Healthy",
   attention: "Needs a look",
-  partial: "Checked in part",
-  stale: "Not checked recently",
+  partial: "Partly checked",
+  stale: "Not checked lately",
   signed_out: "Signed out",
-  unknown: "Health unknown",
+  unknown: "Unknown",
 };
+
+/** An environment's health as a sentence a person reads: what is known, and what to do when nothing is. */
+export function healthLine(health: string, errors: number, warnings = 0): string {
+  switch (health) {
+    case "attention": return `${errors} error${errors === 1 ? "" : "s"} happening now${warnings ? `, ${warnings} warning${warnings === 1 ? "" : "s"}` : ""}`;
+    case "quiet": return warnings ? `No errors; ${warnings} warning${warnings === 1 ? "" : "s"} open` : "No errors, every reading fresh";
+    case "partial": return "Some readings could not be taken";
+    case "stale": return "Readings are old; health is not known";
+    case "signed_out": return "Overwatch cannot read it: sign in again";
+    default: return "Waiting for the service";
+  }
+}
+
+/** Health from best to worst, for sorting and for summing up many environments. */
+export const HEALTH_RANK: Record<string, number> = { attention: 0, signed_out: 1, stale: 2, partial: 3, unknown: 4, quiet: 5 };
 
 export const RETURN_LABEL: Record<string, string> = {
   again: "Back: happened again", deploy: "Back: deployed", finding: "Back: new finding", worse: "Back: worse", severity: "Back: more severe",

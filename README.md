@@ -13,7 +13,7 @@ Specification: [docs/plans/simple-core.md](docs/plans/simple-core.md) with its
 The agents are OpenCode sessions on your own model; nothing depends on a model being right. Code adjudicates
 independent readings and a challenger, evidence is cited by handle, and disagreement is shown as disagreement.
 
-![The demo, dark](docs/design/screenshots/v2/desktop-dark-all-groups.png)
+![The demo, dark](docs/design/screenshots/v2/desktop-dark-overview.png)
 
 ## In one minute
 
@@ -39,16 +39,16 @@ bin/overwatch install --config ~/.config/overwatch/config.json  # run it at logi
   and the problems active now.
 - **Failures**: classified (sign-in, permission, rate limit, unreachable, configuration), backed off, suspended and
   probed; one cause per failure; "offline" only when several independent endpoints all fail.
-- **The page & declarative GenUI**: the environments strip, an at-a-glance Overview Situation Board with a calm
-  **"What's New"** card (`Mark caught up` checkpoint, 24h fallback on first visit or seq reset, and a topbar
-  `Overview` unseen indicator; pair with the topbar `Brief` sheet / `b` or `GET /v2/brief?afterSeq=<seq>` for a
-  fence-bounded digest), per-environment policy pills, bounded scrollable read-only
-  DB evidence tables, the inbox in four groups whose rows never move under you, Done, Later and Never with undo and a
-  reason for everything that comes back, a finder, one bar that asks about what is in focus, and schema-validated
-  declarative **Visual Lenses** (`causal_flow`, `span_waterfall`, `metric_compare`, `commit_risk`, `timeline`,
-  `key_facts`) grounded strictly in stored evidence handles (`g` to synthesize via OpenCode, with instant deterministic
-  derivation always available). Moving, deciding, undoing, finding, asking, and OpenCode handoff (`o`, `c`, `Shift+O`)
-  are on the keyboard. It keeps its own clock, says stale or down by itself, and ages each environment's measurements too.
+- **The page**: a calm command center that answers in sentences. Home says whether your apps are healthy and shows
+  each app's environments side by side, what changed since you caught up and what is coming; the sidebar keeps the
+  apps and the inbox (four groups whose rows never move under you) on screen. A problem page opens with a
+  plain-language headline and summary written by the investigating agents, then how Overwatch knows (each
+  investigation opens to every agent's finding, the evidence it cited and the challenge), the fix and its draft pull
+  request, and what has happened, told as a story. Every page has its own address (`#/apps/shop/production`,
+  `#/problems/<id>/investigations/<job>`), so links, reload, back and forward work. Done, Later and Never with undo
+  and a reason for everything that comes back, a finder, one bar that asks about what is in focus, declarative
+  evidence pictures grounded in stored handles, and OpenCode handoff (`o`, `c`, `Shift+O`) are on the keyboard. It
+  keeps its own clock, says stale or down by itself, and ages each environment's measurements too.
 - **Agents & read-only DB inspection (`ow_db`)**: investigations by 1–5 independent readings (up to 6 concurrent
   sessions and 24 tool calls for free local GPU models like GLM 5.3) and a challenger, adjudicated by code; optional
   read-only SQL inspection (`postgres`, `mysql`, `sqlite`) scoped per `(app, env)` with named parameterized templates

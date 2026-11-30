@@ -47,7 +47,7 @@ const GetInput = Schema.Struct({ id: Text }), SearchInput = Schema.Struct({ text
 const ActInput = Schema.Struct({ id: Text, action: Schema.Literals(["done", "later", "never", "undo", "seen"]), until: Schema.optionalKey(Int), when: Schema.optionalKey(Text), reason: Schema.optionalKey(Text), actionSeq: Schema.optionalKey(Int), throughSeq: Schema.optionalKey(Int) });
 const BriefInput = Schema.Struct({ audience: Schema.optionalKey(Schema.Literals(["owner", "team"])), afterSeq: Schema.optionalKey(Int), throughSeq: Schema.optionalKey(Int) });
 const Claim = Schema.Struct({ statement: Text, evidence: Texts });
-const findingFields = { verdict: Schema.Literals(["real", "not_real", "unsure"]), cause: Text, ruled_out: Texts, not_checked: Texts, next_check: Text, impact: Text, affected: Texts, since: Schema.NullOr(Int), status: Text };
+const findingFields = { verdict: Schema.Literals(["real", "not_real", "unsure"]), title: Schema.optionalKey(Text), summary: Schema.optionalKey(Text), cause: Text, ruled_out: Texts, not_checked: Texts, next_check: Text, impact: Text, affected: Texts, since: Schema.NullOr(Int), status: Text };
 const FindingInput = Schema.Struct({ ...findingFields, claims: Schema.Array(Claim) });
 const FindingShape = Schema.Struct({ ...findingFields, claims: Schema.Array(Schema.Unknown) });
 
@@ -72,7 +72,7 @@ export const TOOLS = [
   { name: "ow_investigate", description: "Queue a manual multi-reader investigation + challenger pass for a problem (including watch-only environments). Confirm with the owner first.", parameters: GetInput },
   { name: "ow_brief", description: "Owner or team brief of what changed between two event sequence numbers.", parameters: BriefInput },
   { name: "ow_outlook", description: "Capacity forecasts, staging-vs-production comparisons, and recent watched commits with risk flags.", parameters: Empty },
-  { name: "ow_finding", description: "File the finding. Each claim cites evidence handles you were given.", parameters: FindingInput },
+  { name: "ow_finding", description: "File the finding. title: what is wrong in plain words for a person, under 70 characters, not the log line. summary: two or three plain sentences on what is happening, since when and who it affects. Each claim cites evidence handles you were given.", parameters: FindingInput },
 ] as const;
 export type ToolName = (typeof TOOLS)[number]["name"];
 const OWNER_TOOLS: ReadonlyArray<string> = ["ow_inbox", "ow_get", "ow_handoff", "ow_search", "ow_act", "ow_correct", "ow_investigate", "ow_brief", "ow_outlook"];

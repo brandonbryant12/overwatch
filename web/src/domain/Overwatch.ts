@@ -22,6 +22,9 @@ export type Way = typeof Way.Type;
 export const Incident = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
+  /** A model's plain-language name for the problem and what is happening, when an investigation or AI lens gave one. */
+  headline: Maybe(Schema.String),
+  summary: Maybe(Schema.String),
   count: Schema.Number,
   exact: Schema.Boolean,
   severity: Schema.String,
@@ -230,6 +233,10 @@ export const Finding = Schema.Struct({
   verdict: Schema.String,
   claims: Maybe(Schema.Array(Schema.Struct({ statement: Schema.String, pieces: Maybe(Schema.Array(Piece)) }))),
   body: Maybe(Schema.Struct({
+    title: Maybe(Schema.String),
+    summary: Maybe(Schema.String),
+    impact: Maybe(Schema.String),
+    next_check: Maybe(Schema.String),
     cause: Maybe(Schema.String),
     ruled_out: Maybe(Schema.Array(Schema.String)),
     not_checked: Maybe(Schema.Array(Schema.String)),

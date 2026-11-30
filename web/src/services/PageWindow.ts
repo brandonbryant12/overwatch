@@ -11,6 +11,8 @@ export class PageWindow extends Context.Service<PageWindow, {
    */
   readonly openTab: <E>(url: Effect.Effect<string, E>) => Effect.Effect<void, E>;
   readonly scrollToTop: Effect.Effect<void>;
+  /** Writes the page's address: a new history entry, or in place of the current one. Home is the bare path. */
+  readonly setUrl: (hash: string, replace: boolean) => Effect.Effect<void>;
   /**
    * Finds the evidence card matching `handle` (`[data-handle="e_..."]`), auto-opens any collapsed ancestor
    * `<details>`, scrolls it smoothly into view, and applies a ~1.4s `.evidence-flash` highlight pulse.
@@ -30,6 +32,13 @@ export class PageWindow extends Context.Service<PageWindow, {
         (tab, exit) => (exit._tag === "Failure" ? Effect.sync(() => tab?.close()) : Effect.void),
       ),
     scrollToTop: Effect.sync(() => window.scrollTo({ top: 0 })),
+    setUrl: (hash, replace) =>
+      Effect.sync(() => {
+        const target = hash === "#/" ? window.location.pathname + window.location.search : hash;
+        if ((hash === "#/" && window.location.hash === "") || window.location.hash === hash) return;
+        if (replace) window.history.replaceState(window.history.state, "", target);
+        else window.history.pushState(null, "", target);
+      }),
     revealEvidence: (handle) =>
       Effect.sync(() => {
         const cards = Array.from(document.querySelectorAll<HTMLElement>("figure.evidence[data-handle]"));

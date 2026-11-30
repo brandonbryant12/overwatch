@@ -97,8 +97,11 @@ export const rows = Effect.gen(function* () {
     s[23 - (hour - h.hour)] = h.count;
     spark.set(h.incident, s);
   }
+  // A headline is a model's words about the problem: the latest investigation reading that gave one, else an AI lens.
+  const told = new Map<string, { headline: string | null; summary: string | null }>();
+  for (const t of yield* sql.all<{ id: string; headline: string | null; summary: string | null }>(`SELECT incident AS id, json_extract(spec, '$.title') AS headline, json_extract(spec, '$.summary') AS summary FROM lenses WHERE json_extract(spec, '$.source') = 'ai' UNION ALL SELECT * FROM (SELECT j.subject, json_extract(f.body, '$.title'), json_extract(f.body, '$.summary') FROM findings f JOIN runs r ON r.id = f.run_id JOIN jobs j ON j.id = r.job_id WHERE j.kind = 'investigation' AND json_extract(f.body, '$.title') IS NOT NULL ORDER BY f.verdict = 'real', f.rowid)`)) told.set(t.id, t);
   return (yield* sql.all<Row>("SELECT * FROM incidents ORDER BY seq, id")).map((r) => ({
-    id: r.id, title: r.title, count: r.count, exact: r.exact === 1, severity: r.severity, app: r.app, environment: r.environment,
+    id: r.id, title: r.title, headline: told.get(r.id)?.headline ?? null, summary: told.get(r.id)?.summary ?? null, count: r.count, exact: r.exact === 1, severity: r.severity, app: r.app, environment: r.environment,
     source: r.source, active: r.active === 1, group: groupOf(r, open, cfg), decidedSeq: r.decided_seq, way: publicWay(parse<Way>(r.way)), returned: parse<{ seq: number; causeSeq: number; code: string; reason: string }>(r.returned),
     seenSeq: r.seen_seq, firstSeq: r.first_seq, lastSeq: r.seq, firstMs: r.first_ms, lastMs: r.last_ms, spark: spark.get(r.id) ?? Array(24).fill(0),})); });
 

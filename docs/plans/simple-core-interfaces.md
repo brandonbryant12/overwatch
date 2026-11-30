@@ -62,7 +62,7 @@ Snapshot required fields:
  environments:[{app,environment,health:"quiet"|"attention"|"partial"|"stale"|"signed_out",excluded:[string]}],
  sources:[{id,checkpointMs:number|null,failure:null|"signin"|"permission"|"rate"|"unreachable"|"config",
            streak,nextMs:number|null,suspended:boolean}],
- incidents:[{id,title,count,exact:boolean,severity}],
+ incidents:[{id,title,headline,summary,count,exact:boolean,severity}],  (headline and summary: a model's plain words for the problem, from the latest investigation reading whose finding gave a `title` (real readings preferred), else an AI lens; null when none)
  coverage:[{source,reading,fromMs,toMs,state:"ok"|"capped"|"gap"|"failed",missed:number|null}],
  metrics:[{source,name,value,atMs}],deploys:[{app,environment,revision,previous,seq}],
  causes:[{id,kind,sources:[id]}], jobs:[{id,state,sessionId}], findings:[{id,verdict,claims,code}]}
@@ -82,7 +82,7 @@ Negotiate JSON-RPC 2.0 Streamable HTTP, protocol 2025-03-26 or later; accept JSO
 | ow_code_search | `{pattern,path?}`; literal text, optional relative path | same plus `code` |
 | ow_code_read | `{path,from,to}`; one-based inclusive lines | same plus `code` |
 | ow_history | `{path?,ref?}`; ref if present must equal pinned commit | same plus `code` |
-| ow_finding | `{verdict:real\|not_real\|unsure,cause,claims:[{statement,evidence:[handle]}],ruled_out:[text],not_checked:[text],next_check,impact,affected:[text],since:number\|null,status:text}` | `{id,verdict,claims,code}`; each claim contains `statement` and canonical `pieces` copied from delivered evidence |
+| ow_finding | `{verdict:real\|not_real\|unsure,title?,summary?,cause,claims:[{statement,evidence:[handle]}],ruled_out:[text],not_checked:[text],next_check,impact,affected:[text],since:number\|null,status:text}` | `{id,verdict,claims,code}`; each claim contains `statement` and canonical `pieces` copied from delivered evidence |
 
 `code={expected,read,deployed}` with nullable SHAs. At least one claim and one handle per claim for a valid filing. Max piece 16 KiB UTF-8 including truncation marker, max 400 handles per session. At eight model tool attempts including errors, refuse further calls except an already-counted in-flight response. Five active minutes from dispatch, excluding paused/unavailable queue time. Fresh retry once, then park. Two concurrent jobs maximum, three planned readings default in M3. M1 trial uses one investigation per seed, no challenger.
 

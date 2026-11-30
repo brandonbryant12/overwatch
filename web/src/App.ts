@@ -36,7 +36,7 @@ import * as BriefSheet from "./components/BriefSheet.ts";
 import * as CorrectSheet from "./components/CorrectSheet.ts";
 import * as Dock from "./components/Dock.ts";
 import * as Finder from "./components/Finder.ts";
-import { BriefIcon, KeyboardIcon, OverviewIcon, SearchIcon, ThemeIcon } from "./components/Glyphs.ts";
+import { BriefIcon, KeyboardIcon, SearchIcon, ThemeIcon } from "./components/Glyphs.ts";
 import * as HandoffSheet from "./components/HandoffSheet.ts";
 import * as Inbox from "./components/Inbox.ts";
 import * as KeysSheet from "./components/KeysSheet.ts";
@@ -48,6 +48,8 @@ import { buildOpenCodeHandoff } from "./handoff.ts";
 import * as m from "./model.ts";
 import { type ActionBody, Overwatch, ServiceEvents } from "./services/Overwatch.ts";
 import { PageWindow } from "./services/PageWindow.ts";
+import { parseRoute, routeHash, routeOf, stateOf } from "./route.ts";
+import { headlineOf } from "./story.ts";
 import { Command, Dom, el, type H, Mount, Option, TaggedEnum, TaggedUnion, Update } from "./ui.ts";
 
 // ---------------------------------------------------------------- model
@@ -90,6 +92,10 @@ export const AppModel = Schema.Struct({
   shown: Schema.NullOr(Shown),
   collapsed: Collapsed,
   focus: Schema.NullOr(Schema.String),
+  /** The app open on its own page when nothing is in focus (in the address). */
+  app: Schema.NullOr(Schema.String),
+  /** The investigation open on the focused problem's page (in the address). */
+  investigation: Schema.NullOr(Schema.String),
   /** The focused item in full, as last read, and the snapshot it was read against. */
   detail: Schema.NullOr(Schema.Struct({ seq: Schema.Number, item: ItemDetail })),
   overlay: Schema.NullOr(Overlay),
@@ -146,6 +152,10 @@ export const AppMessage = TaggedEnum({
   ClickedBrief: {},
   ClickedTheme: {},
   ClickedHelp: {},
+  // The address: back, forward, a link followed, or one typed
+  ChangedUrl: { hash: Schema.String },
+  RequestedUrl: { hash: Schema.NullOr(Schema.String), href: Schema.String },
+  CompletedSetUrl: {},
   // What the parts of the page ask for
   PickedSubject: { subject: Schema.String },
   PickedResult: { id: Schema.String },
@@ -391,6 +401,22 @@ export const ScrollToTop = Command.define("ScrollToTop", {
   }),
 });
 
+/**
+ * The address follows the page: a new place is a new history entry, a step through the inbox replaces it. Written
+ * straight to the history (Foldkit's `pushUrl` announces each change back as a new Message, which would race a run of
+ * key presses); back, forward and links come in through the routing config as `ChangedUrl` and `RequestedUrl`.
+ */
+export const SetUrl = Command.define("SetUrl", {
+  args: { hash: Schema.String, replace: Schema.Boolean },
+  messages: [AppMessage.CompletedSetUrl],
+  execute: ({ hash, replace }) =>
+    Effect.gen(function* () {
+      const page = yield* PageWindow;
+      yield* page.setUrl(hash, replace);
+      return AppMessage.CompletedSetUrl();
+    }),
+});
+
 /** Jumps to the evidence card for a handle, opening any collapsed ancestor `<details>` and pulsing it briefly. */
 export const RevealEvidence = Command.define("RevealEvidence", {
   args: { handle: Schema.String },
@@ -400,20 +426,6 @@ export const RevealEvidence = Command.define("RevealEvidence", {
       const page = yield* PageWindow;
       const found = yield* page.revealEvidence(handle);
       return AppMessage.CompletedJumpHandle({ handle, found });
-    }),
-});
-
-/** Plain left-click on `.brand` returns to Overview without a full page reload; middle/modifier clicks keep `href="/"`. */
-const BrandClick = Mount.defineStream("BrandClick", {
-  messages: [AppMessage.ClickedOverview],
-  execute: ({ element }) =>
-    Dom.streamFromEventFilterMapPreventDefault({
-      target: element,
-      type: "click",
-      filterMapEvent: (event) =>
-        event instanceof MouseEvent && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey
-          ? Option.some(AppMessage.ClickedOverview())
-          : Option.none(),
     }),
 });
 
@@ -437,7 +449,9 @@ const apply = (model: AppModel, snapshot: Snapshot, at: Sample): AppModel => {
   };
 };
 
-export const init = (props: AppProps): Return => ({
+export const init = (props: AppProps, url?: { readonly hash: Option.Option<string> }): Return => {
+  const place = stateOf(parseRoute(url ? Option.getOrElse(url.hash, () => "") : ""));
+  return {
   model: {
     snapshot: null,
     last: null,
@@ -445,7 +459,9 @@ export const init = (props: AppProps): Return => ({
     anchor: null,
     shown: null,
     collapsed: props.initialCollapsed,
-    focus: null,
+    focus: place.focus,
+    app: place.app,
+    investigation: place.investigation,
     detail: null,
     overlay: null,
     opened: 0,
@@ -463,7 +479,8 @@ export const init = (props: AppProps): Return => ({
     copyFeedback: { shown: false, n: 0 },
     dock: Dock.init,
   },
-});
+  };
+};
 
 /** The model with Commands to run. */
 const go = (model: AppModel, ...commands: ReadonlyArray<Command.Command<AppMessage, never, AppServices>>): Return => ({ model, commands });
@@ -478,7 +495,7 @@ const readAgain = (model: AppModel) => (m.isIncident(model.focus) && model.snaps
 const dockProps = (model: AppModel): Dock.Props => {
   const detail = detailOf(model);
   const focused = m.isIncident(model.focus) ? incidentOf(model, model.focus) ?? detail?.incident : undefined;
-  const label = model.focus === null ? "" : focused ? `${focused.app}/${focused.environment} · ${focused.title}` : model.focus.slice(4).replaceAll("/", " / ");
+  const label = model.focus === null ? "" : focused ? `${focused.app} ${focused.environment} · ${headlineOf(focused)}` : model.focus.slice(4).replaceAll("/", " / ");
   return { focus: model.focus, label, down: down(model), overlay: model.overlay !== null };
 };
 
@@ -656,7 +673,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
   /** Puts a subject in focus: its item is read, and held for a moment it counts as seen. */
   const focusOn = (next: AppModel, subject: string | null): Return => {
     if (next.focus === subject) return go(next);
-    const focused = { ...next, focus: subject, copyFeedback: { ...next.copyFeedback, shown: false } };
+    const focused = { ...next, focus: subject, investigation: null, app: subject === null ? next.app : null, copyFeedback: { ...next.copyFeedback, shown: false } };
     return m.isIncident(subject) ? waitSeen(focused, subject) : go(focused);
   };
   const open = (overlay: Overlay, ...commands: ReadonlyArray<Command.Command<AppMessage, never, AppServices>>) =>
@@ -734,6 +751,13 @@ const step = (model: AppModel, message: AppMessage): Return => {
   };
   const refresh = () => go(model.snapshot ? { ...model, shown: m.freeze(model.snapshot.inbox) } : model);
   const close = () => go({ ...model, overlay: null });
+  /** Goes where an address points: its subject in focus, its app or investigation open. */
+  const navigate = (hash: string) => {
+    const place = stateOf(parseRoute(hash));
+    const moved = focusOn({ ...model, overlay: null }, place.focus);
+    return { ...moved, model: { ...moved.model, app: place.app, investigation: place.investigation } };
+  };
+  const home = () => go({ ...model, focus: null, app: null, investigation: null }, ScrollToTop());
 
   switch (message._tag) {
     case "ReceivedSnapshot":
@@ -781,7 +805,10 @@ const step = (model: AppModel, message: AppMessage): Return => {
       }
       return go(model);
     }
-    case "ClickedOverview": return go({ ...model, focus: null }, ScrollToTop());
+    case "ClickedOverview": return home();
+    case "ChangedUrl": return navigate(message.hash);
+    case "RequestedUrl": return message.hash === null ? go(model) : navigate(message.hash);
+    case "CompletedSetUrl": return go(model);
     case "ClickedMarkCaughtUp": {
       if (model.snapshot === null) return go(model);
       const caughtUp = { seq: model.snapshot.seq, atMs: model.snapshot.atMs };
@@ -812,7 +839,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
       return go({ ...model, collapsed }, Remember({ key: "ow-groups", value: JSON.stringify(collapsed) }));
     }
     case "RequestedRefresh": return refresh();
-    case "RequestedInbox": return go({ ...model, focus: null }, ScrollToTop());
+    case "RequestedInbox": return home();
     case "RequestedItemAction":
       switch (message.action) {
         case "done": return wayOut({ action: "done" }, incidentOf(model, model.focus)?.decidedSeq);
@@ -950,6 +977,13 @@ export const update = (model: AppModel, message: AppMessage): Return => {
   const next = result.model;
   const focusChanged = next.focus !== model.focus;
   const reads: Array<Command.Command<AppMessage, never, AppServices>> = [];
+  // The address follows the page; an address the browser changed is already right.
+  const hash = routeHash(routeOf(next.focus, next.app, next.investigation));
+  if (hash !== routeHash(routeOf(model.focus, model.app, model.investigation)) && message._tag !== "ChangedUrl") {
+    const stepped = (message._tag === "PressedKey" && (message.command === "next" || message.command === "previous")) || message._tag === "SucceededAct" || message._tag === "SucceededUndo";
+    reads.push(SetUrl({ hash, replace: stepped }));
+    if (message._tag === "RequestedUrl" || message._tag === "PickedSubject" || message._tag === "PickedResult") reads.push(ScrollToTop());
+  }
   if (m.isIncident(next.focus) && next.snapshot !== null && (focusChanged || next.snapshot.seq !== model.snapshot?.seq)) {
     reads.push(ReadItem({ id: next.focus, seq: next.snapshot.seq }));
   }
@@ -1022,9 +1056,6 @@ export const view = (model: AppModel, h: H<AppMessage>): Document => {
   const quiet = Math.round(silence(model.last, model.now) / 1000);
   const serverNow = m.serverNow(model.anchor, model.now.monoMs);
   const detail = detailOf(model);
-  const unseenCount = model.snapshot !== null && model.focus !== null
-    ? m.whatsNew(model.snapshot, model.caughtUp, serverNow ?? model.snapshot.atMs, "since").count
-    : 0;
   const overlay = model.overlay;
   const opened = String(model.opened);
   const sheet = () => {
@@ -1063,8 +1094,9 @@ export const view = (model: AppModel, h: H<AppMessage>): Document => {
         return h.submodel({ slotId: "keys", model: KeysSheet.init, view: KeysSheet.view, viewInputs: { opened }, toParentMessage: (message) => AppMessage.GotKeysMessage({ message }) });
     }
   };
+  const focused = m.isIncident(model.focus) ? incidentOf(model, model.focus) ?? detail?.incident : undefined;
   return {
-    title: "Overwatch",
+    title: focused ? `${headlineOf(focused)} · Overwatch` : model.focus?.startsWith("env:") ? `${model.focus.slice(4).replace("/", " ")} · Overwatch` : model.app ? `${model.app} · Overwatch` : "Overwatch",
     // The runtime replaces its container with this root, so the root is the container again (`#app`).
     body: el(
       h,
@@ -1073,7 +1105,7 @@ export const view = (model: AppModel, h: H<AppMessage>): Document => {
       el(
         h,
         "div",
-        { on: [h.Style({ display: "contents" })] },
+        { class: "app-frame" },
         el(
           h,
           "header",
@@ -1081,28 +1113,16 @@ export const view = (model: AppModel, h: H<AppMessage>): Document => {
           el(
             h,
             "a",
-            { class: "brand", attrs: { href: "/", "aria-label": "Overwatch" }, on: [h.OnMount(BrandClick())] },
-            el(h, "img", { attrs: { src: "logo.svg", alt: "", width: "28", height: "28" } }),
-            el(h, "span", { class: "wordmark" }, "Overwatch", el(h, "i", {}, ".")),
-          ),
-          el(
-            h,
-            "span",
-            { class: "connection", attrs: { "data-connection": connection, "aria-live": "polite" } },
-            el(h, "span", { class: "pulse", attrs: { "aria-hidden": "true" } }),
-            el(
-              h,
-              "span",
-              { class: "connection-text" },
-              connection === "live" ? "Live" : connection === "stale" ? `Stale · ${quiet}s` : connection === "down" ? "Not answering" : "Connecting…",
-            ),
+            { class: "brand", attrs: { href: "#/", "aria-label": "Overwatch home" } },
+            el(h, "img", { attrs: { src: "logo.svg", alt: "", width: "24", height: "24" } }),
+            el(h, "span", { class: "wordmark" }, "Overwatch"),
           ),
           el(
             h,
             "button",
             { class: "find", attrs: { type: "button", "data-open-find": "", "aria-label": "Find anything" }, on: [h.OnClick(AppMessage.ClickedFind())] },
             SearchIcon(h),
-            el(h, "span", {}, "Find problems, commits, spans, or put-away…"),
+            el(h, "span", {}, "Find a problem, commit or anything put away"),
             el(h, "kbd", {}, "/"),
           ),
           el(
@@ -1111,29 +1131,27 @@ export const view = (model: AppModel, h: H<AppMessage>): Document => {
             { class: "tools" },
             el(
               h,
-              "button",
-              {
-                class: ["tool-button", "overview-btn", model.focus === null && "active"],
-                attrs: { type: "button", "data-open-overview": "", title: "Overview", "aria-label": "Overview" },
-                on: [h.OnClick(AppMessage.ClickedOverview())],
-              },
-              OverviewIcon(h),
-              el(h, "span", {}, "Overview"),
-              unseenCount > 0 && model.focus !== null &&
-                el(h, "span", { class: "unseen-dot", attrs: { "data-unseen-count": String(unseenCount) } }, String(unseenCount)),
+              "span",
+              { class: "connection", attrs: { "data-connection": connection, "aria-live": "polite", title: "Whether the page hears the Overwatch service" } },
+              el(h, "span", { class: "pulse", attrs: { "aria-hidden": "true" } }),
+              el(
+                h,
+                "span",
+                { class: "connection-text" },
+                connection === "live" ? "Live" : connection === "stale" ? `Stale · ${quiet}s` : connection === "down" ? "Not answering" : "Connecting…",
+              ),
             ),
             el(
               h,
               "button",
-              { class: "tool-button", attrs: { type: "button", "data-open-brief": "", title: "Brief (b)", "aria-label": "Open brief" }, on: [h.OnClick(AppMessage.ClickedBrief())] },
+              { class: "tool-button", attrs: { type: "button", "data-open-brief": "", title: "A summary to share (b)", "aria-label": "Open brief" }, on: [h.OnClick(AppMessage.ClickedBrief())] },
               BriefIcon(h),
               el(h, "span", {}, "Brief"),
-              el(h, "kbd", {}, "b"),
             ),
             el(
               h,
               "button",
-              { class: "icon-button", attrs: { type: "button", "data-theme-toggle": "", title: "Theme (t)", "aria-label": "Toggle theme" }, on: [h.OnClick(AppMessage.ClickedTheme())] },
+              { class: "icon-button", attrs: { type: "button", "data-theme-toggle": "", title: "Light or dark (t)", "aria-label": "Toggle theme" }, on: [h.OnClick(AppMessage.ClickedTheme())] },
               ThemeIcon(h),
             ),
             el(
@@ -1145,46 +1163,58 @@ export const view = (model: AppModel, h: H<AppMessage>): Document => {
           ),
         ),
         Banners.view(h, { snapshot: model.snapshot, connection, silence: quiet }),
-        h.submodel({
-          slotId: "strip",
-          model: Strip.init,
-          view: Strip.view,
-          viewInputs: { snapshot: model.snapshot, connection, serverNow, focus: model.focus },
-          toParentMessage: (message) => AppMessage.GotStripMessage({ message }),
-        }),
         el(
           h,
-          "main",
-          { class: "deck" },
-          h.submodel({
-            slotId: "inbox",
-            model: Inbox.init,
-            view: Inbox.view,
-            viewInputs: { snapshot: model.snapshot, shown: model.shown, collapsed: model.collapsed, focus: model.focus },
-            toParentMessage: (message) => AppMessage.GotInboxMessage({ message }),
-          }),
-          h.submodel({
-            slotId: "stage",
-            model: Stage.init,
-            view: Stage.view,
-            viewInputs: {
-              snapshot: model.snapshot,
-              focus: model.focus,
-              detail,
-              connection,
-              serverNow,
-              wallNow: model.now.wallMs,
-              lensMode: model.lensMode,
-              lensLoading: model.lensLoading,
-              cachedAiLens: model.focus !== null ? (model.aiLenses[model.focus] ?? null) : null,
-              caughtUp: model.caughtUp,
-              whatsNewWindow: model.whatsNewWindow,
-              canUndoCaughtUp: model.caughtUpUndo !== null,
-              handoffCopied: model.copyFeedback.shown,
-            },
-            toParentMessage: (message) => AppMessage.GotStageMessage({ message }),
-          }),
-          h.submodel({ slotId: "dock", model: model.dock, view: Dock.view, viewInputs: dockProps(model), toParentMessage: toDock }),
+          "div",
+          { class: "shell" },
+          el(
+            h,
+            "aside",
+            { class: "sidebar" },
+            h.submodel({
+              slotId: "strip",
+              model: Strip.init,
+              view: Strip.view,
+              viewInputs: { snapshot: model.snapshot, connection, serverNow, focus: model.focus, app: model.app },
+              toParentMessage: (message) => AppMessage.GotStripMessage({ message }),
+            }),
+            h.submodel({
+              slotId: "inbox",
+              model: Inbox.init,
+              view: Inbox.view,
+              viewInputs: { snapshot: model.snapshot, shown: model.shown, collapsed: model.collapsed, focus: model.focus },
+              toParentMessage: (message) => AppMessage.GotInboxMessage({ message }),
+            }),
+          ),
+          el(
+            h,
+            "main",
+            { class: "main" },
+            h.submodel({
+              slotId: "stage",
+              model: Stage.init,
+              view: Stage.view,
+              viewInputs: {
+                snapshot: model.snapshot,
+                focus: model.focus,
+                app: model.app,
+                investigation: model.investigation,
+                detail,
+                connection,
+                serverNow,
+                wallNow: model.now.wallMs,
+                lensMode: model.lensMode,
+                lensLoading: model.lensLoading,
+                cachedAiLens: model.focus !== null ? (model.aiLenses[model.focus] ?? null) : null,
+                caughtUp: model.caughtUp,
+                whatsNewWindow: model.whatsNewWindow,
+                canUndoCaughtUp: model.caughtUpUndo !== null,
+                handoffCopied: model.copyFeedback.shown,
+              },
+              toParentMessage: (message) => AppMessage.GotStageMessage({ message }),
+            }),
+            h.submodel({ slotId: "dock", model: model.dock, view: Dock.view, viewInputs: dockProps(model), toParentMessage: toDock }),
+          ),
         ),
         el(
           h,
