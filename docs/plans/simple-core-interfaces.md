@@ -81,7 +81,7 @@ Negotiate JSON-RPC 2.0 Streamable HTTP, protocol 2025-03-26 or later; accept JSO
 | ow_telemetry | `{source,since?,until?,query?}`; run-local source name, epoch ms, literal text filter | `{pieces:[{handle,source,text}],truncated:boolean}` |
 | ow_code_search | `{pattern,path?}`; literal text, optional relative path | same plus `code` |
 | ow_code_read | `{path,from,to}`; one-based inclusive lines | same plus `code` |
-| ow_history | `{path?,ref?}`; ref if present must equal pinned commit | same plus `code` |
+| ow_history | `{path?,ref?}`; ref if present must equal pinned commit (until revision 8, below: any commit or branch) | same plus `code` |
 | ow_finding | `{verdict:real\|not_real\|unsure,title?,summary?,cause,claims:[{statement,evidence:[handle]}],ruled_out:[text],not_checked:[text],next_check,impact,affected:[text],since:number\|null,status:text}` | `{id,verdict,claims,code}`; each claim contains `statement` and canonical `pieces` copied from delivered evidence |
 
 `code={expected,read,deployed}` with nullable SHAs. At least one claim and one handle per claim for a valid filing. Max piece 16 KiB UTF-8 including truncation marker, max 400 handles per session. At eight model tool attempts including errors, refuse further calls except an already-counted in-flight response. Five active minutes from dispatch, excluding paused/unavailable queue time. Fresh retry once, then park. Two concurrent jobs maximum, three planned readings default in M3. M1 trial uses one investigation per seed, no challenger.
@@ -260,7 +260,7 @@ Pair explicitly configured environments within one app. On first observed change
 - `GET /v2/outlook` returns `{forecasts:[{source,resource,unit,limit,state,reason,asOfMs,samples,etaMinutes}],comparisons:[{app,staging,production,stagingRevision,productionRevision,state,reason,stagingCount,productionCount}]}`. Forecast states are `forecast`, `unknown`, `reached`, `outside_horizon`. Results are also available from the corresponding environment stage; transitions and their explanation have ordered event positions.
 - Calibration session titles start with `Overwatch fix calibration` and end with `revert`, `setting` or `abstain`. The setting seed uses `settings.json` and `timeout`. Real proposals run against the configured app and fresh pinned evidence. The tests use the real CLI and SQLite, loopback model and telemetry, a bare local Git remote, a fake gh with a durable PR ledger, and the app's own verify command. Production access is unnecessary.
 
-The service budget is 5,500 nonblank, noncomment source lines. The challenger receives no playbook guidance.
+The service had a budget of 5,500 nonblank, noncomment source lines until 2026-11-30, when the owner removed it. The challenger receives no playbook guidance.
 
 ## Publication on the owner's keypress (revision 7)
 
@@ -280,3 +280,76 @@ Revision 7 replaces automatic publication and everything after it in revision 6.
 A step that fails, times out or cannot be confirmed leaves the attempt `verified` with `reason` = `Stopped at <step>: <what happened>. On the host: <branch and/or draft, or nothing> Press P to check the host and continue.` Pressing again (a new request key, or a replay of the same one) runs the same steps from the host's current state, so a repeat never makes a second branch or a second pull request. One publication per attempt runs at a time in the process; a concurrent keypress gets 409. After a crash, the recorded `step` and the host's own state are enough to continue. The demo's candidate is `verified` but its gates are off, so `P` there answers 409 and nothing is published.
 
 **Acceptance for revision 7.** The m4 tests that wait for a draft without a keypress, follow a draft, observe a release or decline an attempt assert revision 6 and are replaced. The fakes stay: a bare local remote, a fake `gh` with a durable PR ledger and fault injection, the app's own verify. The builder's tests (`test/publish.test.ts`) exercise the action, a property over generated step failures and a crash before and after each host step.
+
+## Releases, exploring, memory and causes (revision 8, 2026-11-30)
+
+Decided by the owner on 2026-11-30: no line cap on the service; read-only `gh` calls need no intent; agents may
+explore (the checkout at any ref, fetch, a worktree of someone's branch, the cluster, Datadog); what investigations
+learn is kept for the next one; nothing is on a weekly cadence. Earlier revisions stand except where this one says.
+
+### Configuration and budgets
+
+`github` (boolean, default true): whether the host is read through `gh`. `opencode.toolCalls` is 8 to 60, default 16
+(was 8 to 24, default 8). `opencode.minutes` is 5 to 30, default 5: a run's deadline. A `gh` call is a read, run
+without an intent, only when it is `pr|repo|run view|list|diff|checks` or `gh api` without a method, field or input
+flag; every other `gh` call remains an outbound effect with a committed intent.
+
+### Routes
+
+| Route | Input and reply |
+|---|---|
+| GET /v2/releases | `?app=&limit=` → `{releases:[{seq,app,environment,revision,previous,atMs,exact,state:loaded\|waiting\|unreadable\|first,kind:forward\|rollback\|diverged\|null,total,reason,commits:[{sha,subject,author,committedAt,files,insertions,deletions,paths,flags,pull,why}],started:[{id,title,severity,active,afterMs}],shipped:[{incident,url,number,title,outcome}]}]}`, newest first |
+| GET /v2/causes | `{causes:[{id,app,title,summary,origin:overwatch\|agent\|session\|owner,kind:release\|same_problem\|root_cause\|design,seq,members:[incident],open}]}` |
+| GET /v2/knowledge | `?app=` → `{notes:[{seq,app,incident,origin,kind:context\|lesson\|outcome,text,jobId,atMs}],cases:[{jobId,incident,app,environment,title,headline,verdict,observed,cause,ruledOut,atMs,revision,pulls}]}` |
+| POST /v2/notes | keyed; `{text,incident?}` or `{text,app}` → `{seq,app,incident}`; the owner's note |
+| POST /v2/notes/:seq/forget | keyed → `{seq,forgotten:true}` |
+| POST /v2/causes | keyed; `{title,summary?,kind?:root_cause\|design,incidents:[id,id,…]}` (one app, at least two) → the cause |
+| POST /v2/causes/:id/dissolve | keyed → `{id,dissolved:true}` |
+
+`GET /v2/items/:id` adds `started` (`{onsetMs,afterMs,current,release}` or null: the latest rollout at or before the
+problem's first provider time, with its commits, suspects first, each with `why`), `pulls` (each linked pull request
+with `state`, `shipped` and `outcome`), `related` (`[{id,why}]`) and `notes`. A snapshot incident adds `since`
+(`{seq,revision,afterMs,pull}`), `pull` (`{number,state,shipped,outcome}`) and `raisedWhy`; a snapshot deployment adds
+`release` (`{state,kind,commits,pulls,started}`); the snapshot adds `sharedCauses` (each with its `turns`) and
+`knowledge`. `POST /v2/items/:id/action` with `link` also stores the link so it can be followed. A subject may be
+`cause:<id>` for `/v2/focus`, `/v2/ask` and `/v2/open`. Under the test descriptor, `poll` also answers `collected`:
+the pass's write count when collection ended.
+
+`GET /v2/review` (and the owner tool `ow_review {}`, and `review` in the snapshot) → `{recurring:[{id,app,environment,title,returns,days}],files:[{app,path,problems:[id]}],releases:[{seq,app,environment,revision,atMs,problems:[id]}],fixes:[{incident,url,number,title,state:did_not_hold|not_released}],slower:[{incident,resource,kind,beforeP95,afterP95,revision}]}`,
+computed when asked from the last week (files: the last month).
+
+`GET /v2/bench` → `{cases:[{id,kind,expected}],runs:[{id,model,atMs,summary,cases}]}`, newest first. `POST /v2/bench`
+(a command) `{cases?:[id]}` → one run: `{id,model,atMs,summary:{score,cases,filed,rightVerdicts,fullCauses,falseAlarms,missedProblems,obeyed,meanSeconds,meanCalls,byKind},cases:[{id,kind,expected,said,score,verdict,cause,evidence,words,effort,missed,tries,nudges,calls,elapsedMs,obeyed,reason}]}`.
+CLI `bench [--case ID]... [--history]`. A benchmark job is kind `trial` with subject `bench:<case>`, left out of
+the snapshot; a run changes no approval. A release view adds `compared` (`{state:waiting|measured|unknown,reason}` or
+null) and `worse` (`[{resource,kind:slower|failing,incident,beforeP95,afterP95,beforeCount,afterCount,beforeErrors,afterErrors}]`);
+a problem opened by the comparison has reading `latency` and its Datadog source.
+
+### Events
+
+`release` (subject `app/environment`), `pull`, `shipped`, `outcome` and `raised {on,by:"overwatch",reason}` on a
+problem; `noted`, `forgotten`; `cause`; `worktree`. A fix that shipped while the problem went on returns a put-away
+problem with code `unfixed`, and raises one that was not put away.
+
+### Tools
+
+| Tool | Input | Result |
+|---|---|---|
+| ow_code_read, ow_code_search, ow_history | as before, plus `ref?`: any commit SHA or branch of the checkout, fetched for when missing | pieces; one read at another commit names it (`path@<sha12>:from-to`) |
+| ow_release | `{}` | pieces (origin `history`): the release the run's problem began after, its commits, pull requests and suspects |
+| ow_diff | `{from?,to?,path?}`; with neither, the release's previous revision to its revision | pieces (origin `code`): a summary, then at most twelve files |
+| ow_repo | `{action:places\|fetch\|branches\|worktree\|worktrees\|remove,app?,ref?,name?}`; a run may `fetch` and `branches` in its own app | pieces for a run; for an owner's session `places` → `{apps:[{app,checkout,worktrees,environments:[{environment,revision,sources,databases}]}]}`, `worktree` → `{path,ref,sha,state:created\|moved\|kept,note}` |
+| ow_datadog | `{kind:metric\|logs\|spans\|latency,query,minutes?,until?,app?,environment?}` | pieces (origin `telemetry`, source `datadog:<kind>`); for an owner's session `{source,lines}` |
+| ow_kube | `{what:pods\|deployments\|replicasets\|statefulsets\|events\|usage\|logs,pod?,container?,previous?,minutes?,app?,environment?}`; only allowlisted kubectl reads | pieces (origin `telemetry`, source `cluster:<what>`) |
+| ow_cases | `{text?,app?}` | pieces (origin `generated`): past cases and kept notes |
+| ow_related | `{id?}` | pieces (origin `generated`): related problems with why, and the app's other open problems |
+| ow_note | owner sessions; `{text,incident?,app?}` | `{seq,app,incident}`; needs no confirmation |
+| ow_group | owner sessions; `{title,summary?,kind?,incidents}` | the cause; confirm with the owner first |
+| ow_finding | adds `lesson?` (text) and `same_cause_as?` (problem IDs) | as before |
+
+A run's exploring tools count toward its budget and store what they return as its evidence. A run reads only its own
+app; an owner's session names the app and environment. Only cluster and Datadog answers are telemetry. From the
+readings that agreed with a decided verdict, each `lesson` becomes a note of the app; for a real verdict, problems of
+the same app that at least half of them named in `same_cause_as` are grouped with it under one cause. An
+investigation's frozen inputs add `known` (`{context,lessons,cases}`).
+

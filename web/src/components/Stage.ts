@@ -11,13 +11,15 @@ import {
   type Incident,
   ItemDetail,
   LensSpec,
+  type LinkedPull,
   type Piece,
+  type ReleaseCommit,
   Snapshot,
 } from "../domain/Overwatch.ts";
 import { knownHandles, type LensMode, selectActiveLens, synthesizeEnvLens, synthesizeIncidentLens, validateLensHandles } from "../lens.ts";
 import * as m from "../model.ts";
 import { hrefOf } from "../route.ts";
-import { conclusion, type Moment, standing, story, told } from "../story.ts";
+import { afterText, comparedSentence, conclusion, headlineOf, type Moment, pullStanding, pullSteps, releaseSentence, sinceText, soonAfter, standing, story, told } from "../story.ts";
 import { Command, defineView, el, emit, type H as Builder, run, type Step, TaggedEnum } from "../ui.ts";
 import { causeTitle } from "./Banners.ts";
 import { AppPage, Home, ProblemLine, problemsOf } from "./Board.ts";
@@ -55,9 +57,10 @@ export type Props = typeof Props.Type;
 export const ItemAction = Schema.Literals(["done", "later", "worse", "never", "undo", "investigate", "open", "copyHandoff", "handoffSheet", "correct", "fix", "raise", "lower"]);
 export type ItemAction = typeof ItemAction.Type;
 
-export const Model = Schema.Struct({});
+/** What the owner is writing to the agents about the problem on screen: kept while they type, cleared when it is sent. */
+export const Model = Schema.Struct({ note: Schema.String });
 export type Model = typeof Model.Type;
-export const init: Model = {};
+export const init: Model = { note: "" };
 
 export const Message = TaggedEnum({
   ClickedBack: {},
@@ -73,6 +76,14 @@ export const Message = TaggedEnum({
   ClickedToggleWhatsNewWindow: {},
   SucceededCopyHandle: { handle: Schema.String },
   FailedCopyHandle: { reason: Schema.String },
+  /** A starter question, put in the bar for the owner to send or change. */
+  ClickedStarter: { text: Schema.String },
+  UpdatedNote: { value: Schema.String },
+  SubmittedNote: { investigate: Schema.Boolean },
+  ClickedForget: { seq: Schema.Number },
+  ClickedGroup: { title: Schema.String, incidents: Schema.Array(Schema.String) },
+  ClickedDissolve: { id: Schema.String },
+  ClickedDoneAll: { ids: Schema.Array(Schema.String) },
 });
 export type Message = typeof Message.Type;
 
@@ -89,6 +100,12 @@ export const Events = TaggedEnum({
   RequestedToggleWhatsNewWindow: {},
   Copied: { text: Schema.String },
   FailedCopy: { reason: Schema.String },
+  RequestedDraft: { text: Schema.String },
+  RequestedNote: { text: Schema.String, investigate: Schema.Boolean },
+  RequestedForget: { seq: Schema.Number },
+  RequestedGroup: { title: Schema.String, incidents: Schema.Array(Schema.String) },
+  RequestedDissolve: { id: Schema.String },
+  RequestedDoneAll: { ids: Schema.Array(Schema.String) },
 });
 export type Events = typeof Events.Type;
 
@@ -123,6 +140,14 @@ export const update = (model: Model, message: Message): Step<Model, Message, Eve
     ClickedToggleWhatsNewWindow: () => emit(model, Events.RequestedToggleWhatsNewWindow()),
     SucceededCopyHandle: ({ handle }) => emit(model, Events.Copied({ text: handle })),
     FailedCopyHandle: ({ reason }) => emit(model, Events.FailedCopy({ reason })),
+    ClickedStarter: ({ text }) => emit(model, Events.RequestedDraft({ text })),
+    UpdatedNote: ({ value }): Step<Model, Message, Events> => ({ model: { ...model, note: value } }),
+    // The note leaves the field as it is sent; a blank one is not sent.
+    SubmittedNote: ({ investigate }): Step<Model, Message, Events> => (model.note.trim() ? emit({ ...model, note: "" }, Events.RequestedNote({ text: model.note.trim(), investigate })) : { model }),
+    ClickedForget: ({ seq }) => emit(model, Events.RequestedForget({ seq })),
+    ClickedGroup: ({ title, incidents }) => emit(model, Events.RequestedGroup({ title, incidents })),
+    ClickedDissolve: ({ id }) => emit(model, Events.RequestedDissolve({ id })),
+    ClickedDoneAll: ({ ids }) => emit(model, Events.RequestedDoneAll({ ids })),
   });
 
 type H = Builder<Message>;
@@ -382,42 +407,47 @@ const Diff = (h: H, text: string) =>
     ),
   );
 
-/** Fixes: the latest attempt in full (what changes, how it was checked, the draft pull request), earlier ones in a line. */
-/** Pull requests recorded against the problem (by an OpenCode session with ow_act link), newest first, one per address. */
-const linkedPulls = (d: ItemDetail | null) => {
-  const seen = new Set<string>();
-  return [...(d?.history ?? [])].reverse().flatMap((e) => {
-    const url = e.data.url, number = e.data.number, title = e.data.title;
-    if (e.kind !== "linked" || typeof url !== "string" || seen.has(url)) return [];
-    seen.add(url);
-    return [{ url, number: typeof number === "number" ? number : null, title: typeof title === "string" ? title : null, atMs: e.atMs }];
-  });
-};
+/** Where a fix has got to, as its four steps in words: what is done, what is under way, what is still to come. */
+const Trail = (h: H, p: LinkedPull) =>
+  el(h, "ol", { class: "trail" }, ...pullSteps(p).map((step) => el(h, "li", { class: step.state, on: [h.Key(step.label)] }, step.label)));
 
+/** The pull requests made for the problem (prepared by Overwatch or linked from OpenCode), each with how far it has got. */
+const Pulls = (h: H, pulls: ReadonlyArray<LinkedPull>, wallNow: number) =>
+  el(
+    h,
+    "ul",
+    { class: "pulls" },
+    ...pulls.map((p) =>
+      el(
+        h,
+        "li",
+        { attrs: { "data-pull": p.url, "data-pull-state": p.outcome ?? (p.shipped ? "shipped" : p.state) }, on: [h.Key(p.url)] },
+        el(h, "a", { attrs: { href: p.url, target: "_blank", rel: "noopener" } }, `#${p.number}`, p.title ? ` ${p.title}` : ""),
+        el(
+          h,
+          "span",
+          { class: "muted" },
+          p.origin === "fix" ? "prepared by Overwatch" : "linked from OpenCode",
+          p.author ? `, by ${p.author}` : "",
+          p.mergedMs != null ? `, merged ${m.ago(p.mergedMs, wallNow)}` : "",
+        ),
+        el(h, "p", { class: ["pull-standing", p.outcome === "recurred" && "bad", p.outcome === "held" && "good"] }, `${pullStanding(p)}.`, p.outcome === "held" ? " You can mark the problem done." : ""),
+        Trail(h, p),
+      )
+    ),
+  );
+
+/** Fixes: the pull requests made for it and how far each has got, then Overwatch's latest attempt in full, earlier ones in a line. */
 const FixBlock = (h: H, d: ItemDetail | null, wallNow: number) => {
   const list: ReadonlyArray<Fix> = [...(d?.fixes ?? [])].reverse();
-  const pulls = linkedPulls(d);
+  const pulls = d?.pulls ?? [];
   if (!list.length && !pulls.length) return null;
   return el(
     h,
     "section",
     { class: ["block", "fixes"] },
     el(h, "h2", { class: "block-title" }, list.length ? "Fix" : "Pull requests"),
-    pulls.length > 0 &&
-      el(
-        h,
-        "ul",
-        { class: "pulls" },
-        ...pulls.map((p) =>
-          el(
-            h,
-            "li",
-            { attrs: { "data-pull": p.url }, on: [h.Key(p.url)] },
-            el(h, "a", { attrs: { href: p.url, target: "_blank", rel: "noopener" } }, p.number !== null ? `#${p.number}` : "Pull request", p.title ? ` ${p.title}` : ""),
-            el(h, "span", { class: "muted" }, `linked from OpenCode ${m.ago(p.atMs, wallNow)}`),
-          )
-        ),
-      ),
+    pulls.length > 0 && Pulls(h, pulls, wallNow),
     ...list.map((f, n) =>
       el(
         h,
@@ -462,6 +492,48 @@ const FixBlock = (h: H, d: ItemDetail | null, wallNow: number) => {
   );
 };
 
+/** One commit of a release: what it says, who wrote it, its pull request, and why the evidence points at it (if it does). */
+const CommitLine = (h: H, c: ReleaseCommit) =>
+  el(
+    h,
+    "li",
+    { class: ["commit", c.why.length > 0 && "suspect"], attrs: { "data-commit": c.sha }, on: [h.Key(c.sha)] },
+    el(h, "p", { class: "commit-subject" }, c.subject, c.pull != null && !c.subject.includes(`#${c.pull.number}`) ? ` (#${c.pull.number})` : ""),
+    el(
+      h,
+      "p",
+      { class: "muted" },
+      el(h, "code", {}, c.sha.slice(0, 7)),
+      c.author ? ` by ${c.author}` : "",
+      c.paths.length ? ` · ${c.paths.slice(0, 3).join(", ")}${c.paths.length > 3 ? ` and ${c.paths.length - 3} more` : ""}` : "",
+      c.pull != null && el(h, "span", {}, " · ", el(h, "a", { attrs: { href: c.pull.url, target: "_blank", rel: "noopener" } }, `pull request #${c.pull.number}`)),
+    ),
+    c.why.length > 0 && el(h, "p", { class: "commit-why" }, `It stands out because it ${c.why.join(", and ")}.`),
+  );
+
+/** What changed before the problem started: the release it was first seen after, the commits the evidence points at, then the rest. */
+const ReleaseBlock = (h: H, i: Incident, d: ItemDetail | null) => {
+  const s = d?.started;
+  if (s == null) return null;
+  const suspects = s.release.commits.filter((c) => c.why.length > 0), rest = s.release.commits.filter((c) => c.why.length === 0);
+  const loaded = s.release.state === "loaded" && s.release.kind !== "rollback";
+  return el(
+    h,
+    "section",
+    { class: ["block", "release"], attrs: { "data-release": s.release.revision } },
+    el(h, "h2", { class: "block-title" }, "What changed before it started"),
+    el(h, "p", {}, releaseSentence(s, i.environment)),
+    comparedSentence(s) !== null && el(h, "p", { class: "muted", attrs: { "data-compared": "" } }, comparedSentence(s) ?? ""),
+    loaded && suspects.length > 0 && el(h, "h3", { class: "sub-title" }, suspects.length === 1 ? "The commit the evidence points at" : "The commits the evidence points at"),
+    loaded && suspects.length > 0 && el(h, "ul", { class: "commits" }, ...suspects.map((c) => CommitLine(h, c))),
+    loaded && suspects.length === 0 && s.release.commits.length > 0 && el(h, "p", { class: "muted" }, "Nothing in the evidence names a file or a word from any one of them, so none stands out."),
+    rest.length > 0 &&
+      (suspects.length > 0 || rest.length > 4
+        ? el(h, "details", { class: "disclosure" }, el(h, "summary", {}, suspects.length > 0 ? `The other ${plural(rest.length, "commit")} in the release` : `Its ${plural(rest.length, "commit")}`), el(h, "ul", { class: "commits" }, ...rest.map((c) => CommitLine(h, c))))
+        : el(h, "ul", { class: "commits" }, ...rest.map((c) => CommitLine(h, c)))),
+  );
+};
+
 /** What happened, oldest first, in sentences. */
 const Timeline = (h: H, moments: ReadonlyArray<Moment>, problemId: string, now: number) =>
   el(
@@ -479,7 +551,7 @@ const Timeline = (h: H, moments: ReadonlyArray<Moment>, problemId: string, now: 
           "li",
           { class: ["moment", `by-${x.who}`, `tone-${x.tone}`], on: [h.Key(`${n}:${x.atMs}`)] },
           el(h, "time", { attrs: { title: new Date(x.atMs).toLocaleString() } }, m.ago(x.atMs, now)),
-          el(h, "span", { class: "who" }, x.who === "you" ? "You" : x.who === "agents" ? "Agents" : "Overwatch"),
+          el(h, "span", { class: "who" }, x.who === "you" ? "You" : x.who === "agents" ? "Agents" : x.who === "system" ? "GitHub" : "Overwatch"),
           x.investigation
             ? el(h, "a", { class: "moment-text", attrs: { href: hrefOf({ kind: "problem", id: problemId, investigation: x.investigation }) } }, x.text)
             : x.href
@@ -490,31 +562,279 @@ const Timeline = (h: H, moments: ReadonlyArray<Moment>, problemId: string, now: 
     ),
   );
 
-const Questions = (h: H, d: ItemDetail) =>
+type Turn = ItemDetail["turns"][number];
+
+/** A conversation with the agents, oldest first: each question, then its answer or where it stands. */
+const Thread = (h: H, turns: ReadonlyArray<Turn>) =>
   el(
     h,
+    "ul",
+    { class: "turns" },
+    ...turns.map((t, n) =>
+      el(
+        h,
+        "li",
+        { class: ["turn", t.state], on: [h.Key(String(n))] },
+        el(h, "p", { class: "who" }, "You"),
+        el(h, "p", { class: "question" }, t.text),
+        el(h, "p", { class: "who" }, "Agent"),
+        ...(t.state === "answered"
+          ? [el(h, "div", { class: "answer" }, t.answer ?? ""), el(h, "p", { class: ["muted", "basis"] }, m.answerBasis(t))]
+          : t.state === "failed"
+          ? [el(h, "p", { class: "muted" }, `No answer: ${t.reason ?? ""}`)]
+          : [el(h, "p", { class: "under-way" }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), t.state === "running" ? "An agent is answering" : "Waiting for an agent")]),
+      )
+    ),
+  );
+
+/** Questions worth asking, as buttons that put them in the bar: the owner sends them as they are, or changes them first. */
+const Starters = (h: H, questions: ReadonlyArray<string>) =>
+  el(
+    h,
+    "div",
+    { class: "starters" },
+    ...questions.map((text) => el(h, "button", { class: "starter", attrs: { type: "button", "data-starter": "" }, on: [h.Key(text), h.OnClick(Message.ClickedStarter({ text }))] }, text)),
+  );
+
+const PROBLEM_STARTERS = (fixed: boolean, related: boolean): ReadonlyArray<string> => [
+  "What are my options to fix this, and what does each one cost or risk?",
+  "What would you check next, and what would it tell us?",
+  fixed ? "Is the fix enough, or does it only hide the symptom?" : "What is the smallest safe change that would stop this?",
+  related ? "Do the related problems share one root cause or a design issue?" : "Could this be a design issue rather than a one-off?",
+  "Explain this to a teammate in three sentences.",
+];
+
+/**
+ * Talking a problem through: the conversation so far, questions to start from, and what the owner wants the agents
+ * to know. A note is read by every agent that looks at this problem afterwards (a question's answer, an
+ * investigation), and can be forgotten.
+ */
+const Talk = (h: H, model: Model, d: ItemDetail | null, down: boolean) => {
+  const turns = d?.turns ?? [], notes = (d?.notes ?? []).filter((n) => n.origin === "owner");
+  return el(
+    h,
     "section",
-    { class: "block" },
-    el(h, "h2", { class: "block-title" }, "Your questions"),
+    { class: ["block", "talk"], attrs: { "data-talk": "" } },
+    el(h, "h2", { class: "block-title" }, "Talk it through"),
+    turns.length > 0
+      ? Thread(h, turns)
+      : el(h, "p", { class: "muted" }, "Ask in the bar at the bottom of the page. An agent reads the evidence, the code and the release before it answers, and can look further when it needs to."),
+    Starters(h, PROBLEM_STARTERS((d?.pulls ?? []).length > 0 || (d?.fixes ?? []).length > 0, (d?.related ?? []).length > 0)),
+    el(
+      h,
+      "form",
+      { class: "note-form", attrs: { "data-note-form": "", autocomplete: "off" }, on: [h.OnSubmit(Message.SubmittedNote({ investigate: false }))] },
+      el(h, "label", { class: "sub-title", attrs: { for: "note-text" } }, "Tell the agents something they cannot see"),
+      el(h, "textarea", {
+        class: "field",
+        attrs: { id: "note-text", rows: "2", maxlength: "1000", placeholder: "For example: we switched payment providers on Friday; the pool was lowered on purpose for the load test.", "data-note": "" },
+        on: [h.Value(model.note), h.OnInput((value) => Message.UpdatedNote({ value }))],
+      }),
+      el(
+        h,
+        "div",
+        { class: "note-actions" },
+        el(h, "button", { class: "btn", attrs: { type: "submit", disabled: model.note.trim() && !down ? undefined : "" } }, "Save note"),
+        el(h, "button", { class: "btn", attrs: { type: "button", "data-note-investigate": "", disabled: model.note.trim() && !down ? undefined : "" }, on: [h.OnClick(Message.SubmittedNote({ investigate: true }))] }, "Save and investigate again"),
+        el(h, "span", { class: "muted" }, "Every agent that looks at this problem afterwards reads it."),
+      ),
+    ),
+    notes.length > 0 &&
+      el(
+        h,
+        "ul",
+        { class: "notes" },
+        ...notes.map((n) =>
+          el(
+            h,
+            "li",
+            { attrs: { "data-note-seq": String(n.seq) }, on: [h.Key(String(n.seq))] },
+            el(h, "p", {}, n.text),
+            el(h, "p", { class: "muted" }, `You, ${new Date(n.atMs).toLocaleDateString([], { month: "short", day: "numeric" })} · `, el(h, "button", { class: "link", attrs: { type: "button" }, on: [h.OnClick(Message.ClickedForget({ seq: n.seq }))] }, "Forget")),
+          )
+        ),
+      ),
+  );
+};
+
+/** What agents kept for later about this problem (a lesson, a fix's outcome): read-only here, forgettable. */
+const Kept = (h: H, d: ItemDetail | null) => {
+  const kept = (d?.notes ?? []).filter((n) => n.origin !== "owner");
+  if (!kept.length) return null;
+  return el(
+    h,
+    "section",
+    { class: "side-block" },
+    el(h, "h3", {}, "Kept for next time"),
     el(
       h,
       "ul",
-      { class: "turns" },
-      ...d.turns.map((t) =>
+      { class: "notes" },
+      ...kept.map((n) =>
         el(
           h,
           "li",
-          { class: ["turn", t.state] },
-          el(h, "p", { class: "question" }, t.text),
-          ...(t.state === "answered"
-            ? [el(h, "div", { class: "answer" }, t.answer ?? ""), el(h, "p", { class: ["muted", "basis"] }, m.answerBasis(t))]
-            : t.state === "failed"
-            ? [el(h, "p", { class: "muted" }, `No answer: ${t.reason ?? ""}`)]
-            : [el(h, "p", { class: "under-way" }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), t.state === "running" ? "An agent is answering" : "Waiting for an agent")]),
+          { on: [h.Key(String(n.seq))] },
+          el(h, "p", {}, n.text),
+          el(h, "p", { class: "muted" }, `${m.NOTE_WHO[n.origin] ?? n.origin} · `, el(h, "button", { class: "link", attrs: { type: "button" }, on: [h.OnClick(Message.ClickedForget({ seq: n.seq }))] }, "Forget")),
         )
       ),
     ),
   );
+};
+
+/** The causes this problem is part of, as one line each at the top of its page. */
+const CauseNotes = (h: H, i: Incident, snapshot: Snapshot) =>
+  (snapshot.sharedCauses ?? []).filter((c) => c.members.includes(i.id)).map((c) =>
+    el(
+      h,
+      "p",
+      { class: ["status-note", "shared"], attrs: { "data-cause": c.id }, on: [h.Key(c.id)] },
+      `One of ${plural(c.members.length, "problem")} that share a cause: `,
+      el(h, "a", { attrs: { href: hrefOf({ kind: "cause", id: c.id }) } }, c.title),
+    )
+  );
+
+/** Other problems near this one, each with why; and, when none of them is grouped with it yet, a way to group them. */
+const RelatedBlock = (h: H, i: Incident, d: ItemDetail | null, snapshot: Snapshot, now: number) => {
+  const near = (d?.related ?? []).flatMap((r) => { const other = snapshot.incidents.find((x) => x.id === r.id); return other ? [{ other, why: r.why }] : []; });
+  if (!near.length) return null;
+  const grouped = (snapshot.sharedCauses ?? []).some((c) => c.members.includes(i.id) && near.every((n) => c.members.includes(n.other.id)));
+  return el(
+    h,
+    "section",
+    { class: ["block", "related"], attrs: { "data-related": "" } },
+    el(h, "h2", { class: "block-title" }, "Related problems"),
+    el(
+      h,
+      "ul",
+      { class: "related-list" },
+      ...near.map(({ other, why }) =>
+        el(
+          h,
+          "li",
+          { class: [`sev-${other.severity}`, !other.active && "is-quiet"], on: [h.Key(other.id)] },
+          el(h, "span", { class: "sev-dot", attrs: { "aria-hidden": "true" } }),
+          el(h, "div", {}, el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id: other.id, investigation: null }), title: other.title } }, headlineOf(other)), el(h, "p", { class: "muted" }, `${other.environment} · ${other.active ? m.ago(other.lastMs, now) : "quiet"} · It ${why}.`)),
+        )
+      ),
+    ),
+    !grouped &&
+      el(
+        h,
+        "p",
+        { class: "related-group" },
+        el(h, "button", { class: "btn", attrs: { type: "button", "data-group": "" }, on: [h.OnClick(Message.ClickedGroup({ title: headlineOf(i), incidents: [i.id, ...near.map((n) => n.other.id)] }))] }, near.length === 1 ? "Treat these two as one cause" : `Treat these ${near.length + 1} as one cause`),
+        el(h, "span", { class: "muted" }, "They stay separate problems; the cause is a page that reads them together."),
+      ),
+  );
+};
+
+const CAUSE_STARTERS: ReadonlyArray<string> = [
+  "Do these really share one root cause? What is the evidence for and against?",
+  "Is this a design issue? What would a lasting fix look like, and what would it cost?",
+  "What one change would address all of them, and what is the risk of making it?",
+  "Which of these should be fixed first, and why?",
+];
+
+/**
+ * A cause several problems share: what ties them, the problems themselves, what can be done to all of them at once,
+ * and the conversation about it. The problems stay separate; this page reads them together.
+ */
+const CauseView = (h: H, focus: string, props: Props, snapshot: Snapshot) => {
+  const now = props.serverNow ?? snapshot.atMs;
+  const c = (snapshot.sharedCauses ?? []).find((x) => `cause:${x.id}` === focus);
+  if (!c) return el(h, "div", { class: "page" }, Crumbs(h), el(h, "h2", { class: "headline" }, "This cause is not there any more."), el(h, "p", { class: "standfirst" }, "It was dissolved, or the problems it grouped are gone. The problems themselves are in the inbox."));
+  const members = c.members.flatMap((id) => snapshot.incidents.filter((i) => i.id === id));
+  const open = members.filter((i) => i.active && i.way == null);
+  const releases = [...new Map(members.flatMap((i) => (i.since != null ? [[i.since.seq, i.since] as const] : []))).values()];
+  const pulls = members.flatMap((i) => (i.pull != null ? [{ i, pull: i.pull }] : []));
+  const turns = c.turns ?? [];
+  return el(
+    h,
+    "article",
+    { class: ["problem", "cause", open.length ? "sev-error" : "sev-info"], attrs: { "data-cause-page": c.id } },
+    Crumbs(h, [c.app, hrefOf({ kind: "app", app: c.app })]),
+    el(
+      h,
+      "header",
+      { class: "problem-head" },
+      el(h, "p", { class: "eyebrow" }, `${m.CAUSE_KIND[c.kind] ?? "A shared cause"} in ${c.app}`),
+      el(h, "h2", { class: "headline" }, c.title),
+      el(h, "p", { class: "standfirst" }, `${plural(members.length, "problem")} · ${open.length ? `${open.length} still happening` : "none happening now"} · ${m.CAUSE_BY[c.origin] ?? ""}.`),
+    ),
+    el(
+      h,
+      "div",
+      { class: "problem-grid" },
+      el(
+        h,
+        "div",
+        { class: "problem-main" },
+        el(
+          h,
+          "section",
+          { class: ["block", "summary"] },
+          el(h, "h2", { class: "block-title" }, "What they share"),
+          el(h, "p", { class: "lede" }, c.summary || "Nobody has written what ties these together yet. Ask an agent below, or open it in OpenCode."),
+          releases.length > 0 && el(h, "p", { class: "muted" }, releases.length === 1 ? "They began after release " : "They began after releases ", ...releases.flatMap((r, n) => [n > 0 ? ", " : "", el(h, "code", {}, r.revision.slice(0, 7)), r.pull != null ? ` (#${r.pull})` : ""]), "."),
+        ),
+        el(
+          h,
+          "section",
+          { class: ["block", "decide"] },
+          el(h, "h2", { class: "block-title" }, "What to do"),
+          el(h, "p", { class: "next" }, open.length ? "Work out the one change that addresses all of them. An agent in OpenCode can read every problem here and the code, and can open a pull request that Overwatch then follows on each." : "None of these is happening now. If a fix shipped, each problem's page says whether it held."),
+          el(
+            h,
+            "div",
+            { class: "actions" },
+            el(h, "button", { class: ["btn", "primary"], attrs: { type: "button", "data-action": "open" }, on: [h.OnClick(Message.ClickedAction({ action: "open" }))] }, "Open in OpenCode"),
+            open.length > 0 && el(h, "button", { class: "btn", attrs: { type: "button", "data-done-all": "" }, on: [h.OnClick(Message.ClickedDoneAll({ ids: open.map((i) => i.id) }))] }, `Mark all ${open.length} done`),
+            el(h, "button", { class: "btn", attrs: { type: "button", "data-dissolve": "" }, on: [h.OnClick(Message.ClickedDissolve({ id: c.id }))] }, "These are not one cause"),
+          ),
+        ),
+        el(
+          h,
+          "section",
+          { class: "block" },
+          el(h, "h2", { class: "block-title" }, "The problems"),
+          el(h, "ul", { class: "problem-lines" }, ...members.map((i) => ProblemLine(h, i, now, true))),
+          pulls.length > 0 && el(h, "ul", { class: "plain-list" }, ...pulls.map(({ i, pull }) => el(h, "li", { on: [h.Key(i.id)] }, `${headlineOf(i)}: ${pullStanding(pull)}.`))),
+        ),
+        el(
+          h,
+          "section",
+          { class: ["block", "talk"], attrs: { "data-talk": "" } },
+          el(h, "h2", { class: "block-title" }, "Talk it through"),
+          turns.length > 0 ? Thread(h, turns) : el(h, "p", { class: "muted" }, "Ask in the bar at the bottom of the page. The agent reads the evidence of every problem here."),
+          Starters(h, CAUSE_STARTERS),
+        ),
+      ),
+      el(
+        h,
+        "aside",
+        { class: "problem-side" },
+        el(
+          h,
+          "section",
+          { class: "side-block" },
+          el(h, "h3", {}, "Facts"),
+          el(
+            h,
+            "dl",
+            { class: "facts" },
+            el(h, "div", {}, el(h, "dt", {}, "App"), el(h, "dd", {}, el(h, "a", { attrs: { href: hrefOf({ kind: "app", app: c.app }) } }, c.app))),
+            el(h, "div", {}, el(h, "dt", {}, "Where"), el(h, "dd", {}, [...new Set(members.map((i) => i.environment))].join(", "))),
+            el(h, "div", {}, el(h, "dt", {}, "First seen"), el(h, "dd", {}, members.length ? m.ago(Math.min(...members.map((i) => i.firstMs)), now) : "")),
+            el(h, "div", {}, el(h, "dt", {}, "Last seen"), el(h, "dd", {}, members.length ? m.ago(Math.max(...members.map((i) => i.lastMs)), now) : "")),
+            el(h, "div", {}, el(h, "dt", {}, "Found by"), el(h, "dd", {}, c.origin === "overwatch" ? "Overwatch" : c.origin === "agent" ? "Agents" : c.origin === "session" ? "An OpenCode session" : "You")),
+          ),
+        ),
+      ),
+    ),
+  );
+};
 
 /** Onset bucket of the 24-hour spark, after its deploy. */
 const onsetBucketIndex = (spark: ReadonlyArray<number | null>): number | null => {
@@ -522,10 +842,11 @@ const onsetBucketIndex = (spark: ReadonlyArray<number | null>): number | null =>
   return first >= 0 ? first : null;
 };
 
-const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snapshot: Snapshot) => {
+const ProblemView = (h: H, model: Model, i: Incident, d: ItemDetail | null, props: Props, snapshot: Snapshot) => {
   const now = props.serverNow ?? snapshot.atMs;
   const t = told(i, d);
-  const started = [...snapshot.deploys].reverse().find((x) => x.app === i.app && x.environment === i.environment && x.seq < i.firstSeq);
+  // The release it was first seen after is the service's: the latest rollout at or before its first provider time.
+  const since = sinceText(i.since), began = i.since != null && soonAfter(i.since.afterMs);
   const sources = snapshot.sources.filter((x) => x.app === i.app && x.environment === i.environment);
   const left = ahead(snapshot, i, now).left;
   const way = i.way;
@@ -547,12 +868,13 @@ const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snap
       { class: "problem-head" },
       el(h, "p", { class: "eyebrow" }, el(h, "span", { class: "sev-dot", attrs: { "aria-hidden": "true" } }), `${severity} in ${i.app} ${i.environment}`, !i.active && " · gone quiet"),
       el(h, "h2", { class: "headline" }, t.headline),
-      el(h, "p", { class: "standfirst" }, standing(i, now), started ? ` · began after release ${started.revision.slice(0, 7)}` : ""),
+      el(h, "p", { class: "standfirst" }, standing(i, now), since ? ` · ${began ? "began" : "first seen"} ${since}` : ""),
       t.written && el(h, "p", { class: "logged" }, el(h, "span", {}, "Logged as"), el(h, "code", {}, i.title)),
     ),
     wayText !== null && el(h, "p", { class: "status-note" }, wayText, way?.reason ? ` Your note: “${way.reason}”.` : ""),
     i.returned != null && way == null && el(h, "p", { class: ["status-note", "back"] }, `It came back: ${i.returned.reason}`),
-    i.raised === true && way == null && el(h, "p", { class: ["status-note", "back"] }, "You raised this: it stays in Needs you until you put it away or lower it."),
+    ...CauseNotes(h, i, snapshot),
+    i.raised === true && way == null && el(h, "p", { class: ["status-note", "back"] }, i.raisedWhy ? `Overwatch raised this: ${i.raisedWhy}` : "You raised this: it stays in Needs you until you put it away or lower it."),
     el(
       h,
       "div",
@@ -578,10 +900,12 @@ const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snap
           d?.comparison != null && el(h, "section", { class: "panel" }, el(h, "h3", {}, "Staging against production"), el(h, "p", {}, m.comparisonText(d.comparison) ?? "")),
         ),
         Decide(h, i, d, props, t.next),
+        ReleaseBlock(h, i, d),
         HowWeKnow(h, i, d, now),
         FixBlock(h, d, props.wallNow),
+        RelatedBlock(h, i, d, snapshot, now),
+        Talk(h, model, d, props.connection === "down"),
         Timeline(h, story(i, d, snapshot), i.id, now),
-        d !== null && d.turns.length > 0 && Questions(h, d),
         el(
           h,
           "details",
@@ -616,7 +940,7 @@ const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snap
             el(h, "div", {}, el(h, "dt", {}, "How often"), el(h, "dd", { class: !i.exact ? "bound" : "" }, i.exact ? `${i.count.toLocaleString("en-US")} times, counted exactly` : `at least ${i.count.toLocaleString("en-US")} times; part of the time could not be read`)),
             el(h, "div", {}, el(h, "dt", {}, "First seen"), el(h, "dd", { attrs: { title: new Date(i.firstMs).toLocaleString() } }, m.ago(i.firstMs, now))),
             el(h, "div", {}, el(h, "dt", {}, "Last seen"), el(h, "dd", { attrs: { title: new Date(i.lastMs).toLocaleString() } }, m.ago(i.lastMs, now))),
-            started !== undefined && el(h, "div", {}, el(h, "dt", {}, "Began after"), el(h, "dd", {}, "release ", el(h, "code", {}, started.revision.slice(0, 7)))),
+            i.since != null && el(h, "div", {}, el(h, "dt", {}, began ? "Began" : "First seen"), el(h, "dd", {}, `${afterText(i.since.afterMs)} release `, el(h, "code", {}, i.since.revision.slice(0, 7)))),
             el(h, "div", {}, el(h, "dt", {}, "Status"), el(h, "dd", {}, i.active ? "Happening now" : "Quiet")),
           ),
         ),
@@ -625,11 +949,12 @@ const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snap
           "section",
           { class: "side-block" },
           el(h, "h3", {}, "Last 24 hours"),
-          AnnotatedSpark(h, i.spark, { deploySha: started?.revision ?? null, onsetIndex: started ? onsetBucketIndex(i.spark) : null }),
+          AnnotatedSpark(h, i.spark, { deploySha: began ? i.since!.revision : null, onsetIndex: began ? onsetBucketIndex(i.spark) : null }),
           el(h, "div", { class: "axis" }, el(h, "span", {}, "24h ago"), el(h, "span", {}, "now")),
           left !== null && el(h, "p", { class: "muted" }, left.long),
         ),
         el(h, "section", { class: "side-block" }, el(h, "h3", {}, "Read from"), SourceList(h, sources, now)),
+        Kept(h, d),
         d !== null && d.corrections.length > 0 &&
           el(
             h,
@@ -888,7 +1213,7 @@ const SourceView = (h: H, subject: string, props: Props, snapshot: Snapshot) => 
 
 // ---------------------------------------------------------------- the stage
 
-export const view = defineView<Model, Message, Props>((_model, props, h) => {
+export const view = defineView<Model, Message, Props>((model, props, h) => {
   const { snapshot, focus } = props;
   const stage = { class: "stage", attrs: { "data-stage": "", "aria-live": "polite", "data-focus-id": focus ?? undefined } };
   if (focus === null) {
@@ -906,7 +1231,7 @@ export const view = defineView<Model, Message, Props>((_model, props, h) => {
       "section",
       stage,
       props.app !== null
-        ? AppPage(h, props.app, board)
+        ? AppPage(h, props.app, board, (seq) => Message.ClickedForget({ seq }))
         : Home(h, board, {
           onMarkCaughtUp: () => Message.ClickedMarkCaughtUp(),
           onUndoCaughtUp: () => Message.ClickedUndoCaughtUp(),
@@ -916,9 +1241,10 @@ export const view = defineView<Model, Message, Props>((_model, props, h) => {
   }
   if (snapshot !== null && focus.startsWith("env:")) return el(h, "section", stage, EnvironmentView(h, focus, props, snapshot));
   if (snapshot !== null && focus.startsWith("src:")) return el(h, "section", stage, SourceView(h, focus, props, snapshot));
+  if (snapshot !== null && focus.startsWith("cause:")) return el(h, "section", stage, CauseView(h, focus, props, snapshot));
   const d = props.detail?.incident.id === focus ? props.detail : null;
   const i = snapshot?.incidents.find((x) => x.id === focus) ?? d?.incident;
   if (snapshot === null || i === undefined) return el(h, "section", stage, el(h, "div", { class: "page" }, el(h, "p", { class: "quiet-note" }, "Loading…")));
   if (props.investigation !== null && d !== null) return el(h, "section", stage, InvestigationView(h, i, d, props.investigation, props, snapshot));
-  return el(h, "section", stage, ProblemView(h, i, d, props, snapshot));
+  return el(h, "section", stage, ProblemView(h, model, i, d, props, snapshot));
 });

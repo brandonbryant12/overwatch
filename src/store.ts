@@ -66,6 +66,25 @@ export const TABLES: ReadonlyArray<{ name: string; ddl: string; columns: Readonl
   tbl("citations", `CREATE TABLE citations (finding TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE, handle TEXT NOT NULL REFERENCES evidence(handle) ON DELETE RESTRICT, PRIMARY KEY (finding, handle))`, ["finding", "handle"], { refs: { finding: "findings.id", handle: "evidence.handle" }, derived: true }),
   tbl("commits", `CREATE TABLE commits (app TEXT NOT NULL, sha TEXT NOT NULL, parent TEXT, committed_at INTEGER NOT NULL, subject TEXT NOT NULL, files INTEGER NOT NULL DEFAULT 0, insertions INTEGER NOT NULL DEFAULT 0, deletions INTEGER NOT NULL DEFAULT 0, flags TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(flags)), paths TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(paths)), seq INTEGER NOT NULL, PRIMARY KEY (app, sha))`, ["app", "sha", "parent", "committed_at", "subject", "files", "insertions", "deletions", "flags", "paths", "seq"], { json: ["flags", "paths"] }),
   tbl("lenses", `CREATE TABLE lenses (incident TEXT PRIMARY KEY REFERENCES incidents(id), spec TEXT NOT NULL CHECK (json_valid(spec)), seq INTEGER NOT NULL)`, ["incident", "spec", "seq"], { refs: { incident: "incidents.id" }, json: ["spec"] }),
+  // What a rollout contained (src/releases.ts): one row per deployment that had a previous revision, then its commits.
+  tbl("releases", `CREATE TABLE releases (seq INTEGER PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('waiting','loaded','unreadable')), kind TEXT CHECK (kind IN ('forward','rollback','diverged')), commits INTEGER NOT NULL DEFAULT 0 CHECK (commits >= 0), reason TEXT, checked_ms INTEGER NOT NULL)`, ["seq", "state", "kind", "commits", "reason", "checked_ms"]),
+  tbl("release_commits", `CREATE TABLE release_commits (seq INTEGER NOT NULL, position INTEGER NOT NULL, sha TEXT NOT NULL, subject TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', committed_at INTEGER NOT NULL, files INTEGER NOT NULL DEFAULT 0, insertions INTEGER NOT NULL DEFAULT 0, deletions INTEGER NOT NULL DEFAULT 0, paths TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(paths)), pull TEXT, PRIMARY KEY (seq, sha))`, ["seq", "position", "sha", "subject", "author", "committed_at", "files", "insertions", "deletions", "paths", "pull"], { refs: { seq: "releases.seq" }, json: ["paths"] }),
+  // A pull request as the host last described it. `checked_ms` is null until the host has answered once.
+  tbl("pulls", `CREATE TABLE pulls (url TEXT PRIMARY KEY, app TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, state TEXT NOT NULL DEFAULT 'unknown' CHECK (state IN ('unknown','draft','open','merged','closed')), author TEXT, head TEXT, merge_commit TEXT, merged_ms INTEGER, checked_ms INTEGER)`, ["url", "app", "number", "title", "state", "author", "head", "merge_commit", "merged_ms", "checked_ms"]),
+  // A pull request made for a problem: by a fix Overwatch prepared, or linked from an OpenCode session. Then where it got to.
+  tbl("links", `CREATE TABLE links (incident TEXT NOT NULL, url TEXT NOT NULL, origin TEXT NOT NULL CHECK (origin IN ('fix','session')), seq INTEGER NOT NULL, shipped_seq INTEGER, outcome TEXT CHECK (outcome IN ('held','recurred')), outcome_seq INTEGER, checked_ms INTEGER, PRIMARY KEY (incident, url))`, ["incident", "url", "origin", "seq", "shipped_seq", "outcome", "outcome_seq", "checked_ms"], { refs: { incident: "incidents.id", url: "pulls.url" } }),
+  // The deployment running when a problem was first seen, and the commits of it that the evidence points at.
+  tbl("starts", `CREATE TABLE starts (incident TEXT PRIMARY KEY, deploy_seq INTEGER, onset_ms INTEGER NOT NULL, after_ms INTEGER, suspects TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(suspects)), ranked INTEGER NOT NULL DEFAULT 0 CHECK (ranked IN (0,1)))`, ["incident", "deploy_seq", "onset_ms", "after_ms", "suspects", "ranked"], { refs: { incident: "incidents.id" }, json: ["suspects"] }),
+  // Before and after a release (src/latency.ts): whether it was compared, and each endpoint that got worse.
+  tbl("release_checks", `CREATE TABLE release_checks (seq INTEGER PRIMARY KEY, state TEXT NOT NULL CHECK (state IN ('waiting','measured','unknown')), reason TEXT, checked_ms INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0)`, ["seq", "state", "reason", "checked_ms", "tries"]),
+  tbl("release_latency", `CREATE TABLE release_latency (seq INTEGER NOT NULL, resource TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('slower','failing')), incident TEXT NOT NULL, before_count INTEGER NOT NULL, before_p50 REAL, before_p95 REAL, before_errors INTEGER, after_count INTEGER NOT NULL, after_p50 REAL, after_p95 REAL, after_errors INTEGER, checked_ms INTEGER, PRIMARY KEY (seq, resource))`, ["seq", "resource", "kind", "incident", "before_count", "before_p50", "before_p95", "before_errors", "after_count", "after_p50", "after_p95", "after_errors", "checked_ms"], { refs: { incident: "incidents.id" } }),
+  // Benchmark runs (src/bench.ts): one row per run of a model, with its score and each case's grade.
+  tbl("bench_runs", `CREATE TABLE bench_runs (id TEXT PRIMARY KEY, model TEXT NOT NULL, at_ms INTEGER NOT NULL, score REAL NOT NULL, cases INTEGER NOT NULL, report TEXT NOT NULL CHECK (json_valid(report)))`, ["id", "model", "at_ms", "score", "cases", "report"], { json: ["report"] }),
+  // What is known from before (src/notes.ts): the owner's context on a problem, lessons, and outcomes Overwatch observed.
+  tbl("notes", `CREATE TABLE notes (seq INTEGER PRIMARY KEY, app TEXT NOT NULL, incident TEXT, origin TEXT NOT NULL CHECK (origin IN ('owner','agent','session','overwatch')), kind TEXT NOT NULL CHECK (kind IN ('context','lesson','outcome')), text TEXT NOT NULL, job_id TEXT, at_ms INTEGER NOT NULL, forgotten INTEGER NOT NULL DEFAULT 0 CHECK (forgotten IN (0,1)))`, ["seq", "app", "incident", "origin", "kind", "text", "job_id", "at_ms", "forgotten"]),
+  // Problems that belong together (src/causes.ts): a named cause and its members.
+  tbl("causes", `CREATE TABLE causes (id TEXT PRIMARY KEY, app TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL CHECK (origin IN ('overwatch','agent','session','owner')), kind TEXT NOT NULL CHECK (kind IN ('release','same_problem','root_cause','design')), seq INTEGER NOT NULL, dissolved INTEGER NOT NULL DEFAULT 0 CHECK (dissolved IN (0,1)))`, ["id", "app", "title", "summary", "origin", "kind", "seq", "dissolved"]),
+  tbl("cause_members", `CREATE TABLE cause_members (cause TEXT NOT NULL, incident TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (cause, incident))`, ["cause", "incident", "seq"], { refs: { cause: "causes.id", incident: "incidents.id" } }),
 ];
 
 const INDEXES: ReadonlyArray<string> = [
@@ -80,10 +99,14 @@ const INDEXES: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS work_queue ON work (state, priority, seq)",
   "CREATE INDEX IF NOT EXISTS samples_series ON samples (source, id)",
   "CREATE INDEX IF NOT EXISTS fixes_job ON fixes (job_id)",
-  "CREATE INDEX IF NOT EXISTS commits_recent ON commits (app, committed_at DESC)"];
+  "CREATE INDEX IF NOT EXISTS commits_recent ON commits (app, committed_at DESC)",
+  "CREATE INDEX IF NOT EXISTS starts_deploy ON starts (deploy_seq)",
+  "CREATE INDEX IF NOT EXISTS links_url ON links (url)",
+  "CREATE INDEX IF NOT EXISTS notes_app ON notes (app, seq)",
+  "CREATE INDEX IF NOT EXISTS cause_members_incident ON cause_members (incident)"];
 
 /** Tables added within version 1: created on open when absent, and empty when restoring a backup that lacks them. */
-const ADDED_TABLES = new Set(["onsets", "rollouts", "samples", "comparisons", "fixes", "proposals", "origins", "hourly", "asks", "citations", "work", "requests", "corrections", "notifications", "lines", "commits", "lenses"]);
+const ADDED_TABLES = new Set(["onsets", "rollouts", "samples", "comparisons", "fixes", "proposals", "origins", "hourly", "asks", "citations", "work", "requests", "corrections", "notifications", "lines", "commits", "lenses", "releases", "release_commits", "pulls", "links", "starts", "notes", "causes", "cause_members", "release_checks", "release_latency", "bench_runs"]);
 
 /** Rules kept by the database itself; created with the schema and on open of an older file. One statement each. */
 const TRIGGERS: ReadonlyArray<string> = [

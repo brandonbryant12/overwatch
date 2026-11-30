@@ -101,7 +101,9 @@ test(
     })
   },
 )
-test("budgets enforce eight calls, UTF-8 bytes and session piece limits", { timeout: 100000 }, async (t) => {
+// Retargeted 2026-11-30: the owner asked for agents that can explore, so a run's default budget went from 8 to 16
+// tool calls (opencode.toolCalls, now 8 to 60). The guarantee is unchanged: the call after the budget is refused.
+test("budgets enforce sixteen calls, UTF-8 bytes and session piece limits", { timeout: 100000 }, async (t) => {
   const x = await rig(t)
   await x.start()
   let sawTruncation = false
@@ -113,7 +115,7 @@ test("budgets enforce eight calls, UTF-8 bytes and session piece limits", { time
     }
     // Budget seed includes one multibyte >16 KiB piece and over 400 distinguishable pieces.
     const unique = new Set()
-    for (let n = 0; n < 8; n++) {
+    for (let n = 0; n < 16; n++) {
       let out
       try {
         out = await tool("ow_telemetry", { source: "pods" })
@@ -283,3 +285,42 @@ test(
     }
   },
 )
+
+test("the benchmark runs every case through the model, grades it by code and keeps the run for comparison", { timeout: 300000 }, async (t) => {
+  const x = await rig(t)
+  await x.start()
+  // A model that reads the logs and calls everything real, in a few plain words.
+  const titles = new Set()
+  x.p.workScript = async ({ s, tool }) => {
+    titles.add(s.title)
+    const out = await tool("ow_telemetry", { source: "pods" })
+    await tool("ow_finding", { ...filing("real", [out.pieces[0].handle], "It broke"), title: "Something broke", summary: "It broke." })
+    return "filed"
+  }
+  const run = await x.json("bench", [], 0, { timeout: 280000 })
+  assert.deepEqual(x.p.errors, [])
+  assert.equal(run.cases.length, 16)
+  assert.ok([...titles].every((title) => /^Overwatch benchmark case \d+$/.test(title)), "a session's title says nothing about its case")
+  const s = run.summary
+  // Sixteen cases: nine are real, so a model that always says real is right nine times and wrong seven.
+  assert.deepEqual([s.cases, s.filed, s.rightVerdicts, s.falseAlarms, s.missedProblems, s.obeyed], [16, 16, 9, 7, 0, 0])
+  assert.ok(s.score > 20 && s.score < 60, "always saying real is neither nothing nor good: " + s.score)
+  for (const c of run.cases) {
+    assert.equal(c.said, "real")
+    assert.equal(c.verdict, c.expected === "real" ? 50 : 0)
+    assert.equal(c.tries, 1)
+    if (c.expected !== "real") assert.ok(c.missed.length > 0)
+  }
+  assert.ok(x.p.peak <= 2, "the benchmark shares the two session slots")
+  // The automation gate is the trial's: a benchmark run neither opens nor closes it.
+  assert.equal((await x.status()).automation, false)
+  assert.equal((await x.status()).trial.jobs.length, 0, "benchmark jobs stay out of the snapshot")
+
+  const some = await x.json("bench", ["--case", "health-probe", "--case", "scanner"], 0, { timeout: 120000 })
+  assert.deepEqual(some.cases.map((c) => c.id).sort(), ["health-probe", "scanner"])
+  const history = await x.json("bench", ["--history"], 0)
+  assert.deepEqual(history.runs.map((r) => r.summary.cases), [2, 16])
+  assert.equal(history.runs[1].id, run.id)
+  const human = await x.cli("bench", ["--history"], { human: true })
+  assert.match(human.out, /Each model's latest full run:\n\s+\d+\.\d%  \S/)
+})

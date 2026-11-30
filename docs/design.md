@@ -32,7 +32,12 @@ Code for all of it lives in `web/`: tokens in `web/tokens.css`, styles in `web/p
    into a reading column and a facts column; below 1100 px the facts move under the story.
 7. **The address is the place.** Every page has its own address, so links, reload, back and forward land where you
    were (see section 5).
-8. **Few buttons, plain verbs, next to the reason.** On a problem, *What to do* sits under *What is happening*: the
+8. **A cause before a count.** Where the stored facts support it, a problem is said with what it began after ("began
+   14 min after release a1b2c3d (#408)"), on its row and its page, and several problems with one cause are read
+   together. A step that is under way is said as a step ("Opened → Merged → Released (next) → Stopped"), in words.
+9. **The conversation is part of the page.** Talking a problem through, the questions worth starting from and what
+   the owner tells the agents sit on the problem, not in a separate tool.
+10. **Few buttons, plain verbs, next to the reason.** On a problem, *What to do* sits under *What is happening*: the
    suggested next step, then Prepare a fix (when allowed), Investigate and Open in OpenCode, then "Or put it away:"
    Done, Later…, Until worse, Mute…. Raise (`e`) is the opposite of putting away: it keeps a problem in Needs you.
    Everything else is under More or on the keyboard.
@@ -64,11 +69,12 @@ from `prefers-color-scheme`. Use the tokens; add no one-off colours.
 
 | Page | Address | What it shows |
 | --- | --- | --- |
-| Home | `#/` | The sentence about health; each app's environments as cards (health word, one line, running revision, worst open problems); What changed (since you caught up); Coming up (capacity, staging against production, recent commits) |
-| App | `#/apps/<app>` | The app's environments side by side, then how they differ: the revision each runs and where each recent commit has landed, problems seen in only one environment, and what Overwatch cannot see |
+| Home | `#/` | The sentence about health; each app's environments as cards (health word, one line, running revision, worst open problems); problems that share a cause; What changed (since you caught up); Coming up (capacity, staging against production, recent commits) |
+| App | `#/apps/<app>` | The app's environments side by side; problems that share a cause; recent releases (what each contained, and the problems first seen after it); how the environments differ: the revision each runs and where each recent commit has landed, problems seen in only one environment, and what Overwatch cannot see; what Overwatch knows from before (kept notes and past investigations) |
 | Environment | `#/apps/<app>/<env>` | Health sentence and revision; open problems (and those you put away, folded); time left; staging against production; recent activity; sources, gauges, policy in words, recent reads |
 | Source | `#/sources/<id>` | Whether it is read, the repair command when it fails, its readings |
-| Problem | `#/problems/<id>` | Headline, standing line, "Logged as"; What is happening (summary, who it affects); What to do (the suggested next step beside the actions); How Overwatch knows (the latest verdict in words and every investigation); Fix (the change, how it was verified, the draft pull request); What has happened; Your questions; the evidence as a picture (folded). Facts, the last 24 hours, sources and your corrections on the side |
+| Problem | `#/problems/<id>` | Headline, standing line (with the release it began after), "Logged as", and the cause it shares with others if any; What is happening (summary, who it affects); What to do (the suggested next step beside the actions); What changed before it started (the release, the commits the evidence points at and why, then the rest); How Overwatch knows (the latest verdict in words and every investigation); Fix (each pull request with how far it has got: opened, merged, released, stopped; then Overwatch's own change and how it was verified); Related problems (each with why, and a way to treat them as one cause); Talk it through (the conversation, questions to start from, and what you tell the agents); What has happened; the evidence as a picture (folded). Facts, the last 24 hours, sources, what is kept for next time and your corrections on the side |
+| Cause | `#/causes/<id>` | What several problems share (in the words of whoever found it), what to do about all of them (open in OpenCode, mark all done, "these are not one cause"), the problems, and the conversation about it |
 | Investigation | `#/problems/<id>/investigations/<job>` | The conclusion and how it was reached; In short (why most agreed, each dissent, what the challenger found); each agent's verdict, cause, claims with the evidence it cited, ruled out and not checked; the challenge; the rule that decides |
 
 ## 5. The address

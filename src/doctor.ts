@@ -19,6 +19,8 @@ export interface DoctorReport { readonly ok: boolean; readonly checks: ReadonlyA
 
 /** The tools as OpenCode names them for the agent: the MCP server's name, then the tool's. */
 const READ = ["ow_telemetry", "ow_code_read", "ow_code_search", "ow_history"];
+/** The tools a role may use to look further than its evidence. An agent that does not allow them still works; it only cannot explore. */
+const EXPLORE = ["ow_release", "ow_diff", "ow_repo", "ow_datadog", "ow_kube", "ow_cases", "ow_related"];
 const glob = (pattern: string) => new RegExp(`^${pattern.split("*").map((p) => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
 
 /** A check's failure: what to say about it. */
@@ -95,7 +97,8 @@ export const doctor = Effect.fn("doctor")(function* (store: StoreShape | null, e
       const missing = tools.filter((t) => effectOf(`ow_${t}`) !== "allow");
       if (missing.length) return yield* failed(`${name} cannot use ${missing.map((t) => `ow_${t}`).join(", ")}`);
       for (const other of others) if (effectOf(other) !== "deny") return yield* failed(`${name} does not deny ${other}`);
-      return `${name} can use ${tools.length} Overwatch tools and nothing else`; }));
+      const closed = name === "ow-fixer" ? [] : EXPLORE.filter((t) => effectOf(`ow_${t}`) !== "allow");
+      return `${name} can use ${tools.length} Overwatch tools and nothing else${name === "ow-fixer" ? "" : closed.length ? `; to let it explore, also allow ${closed.map((t) => `ow_${t}`).join(", ")} (docs/setup.md)` : `, and the ${EXPLORE.length} exploring tools`}`; }));
   }
   yield* check("mcp", "Add the remote MCP server ow (url …/mcp, Authorization Bearer, codemode false) to your OpenCode configuration", Effect.gen(function* () {
     const entry = (yield* settled((yield* need).mcp(emptyDir), (l) => l.some((m) => m.name === "ow" && JSON.stringify(m.status).includes("connected")))).find((m) => m.name === "ow");

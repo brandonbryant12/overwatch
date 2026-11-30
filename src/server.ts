@@ -28,11 +28,17 @@ import { act, ask, basisOf, deadlines, focus, inbox, keyed, rebuild, search, typ
 import { buildHandoff, generateLens } from "./lens.ts";
 import { itemOf, McpRoutes } from "./mcp.ts";
 import { commits, compare, comparisons, forecasts, watchCommits } from "./outlook.ts";
+import { causes, dissolve, ownerGroup, tick as causeTick } from "./causes.ts";
+import { tick as latencyTick } from "./latency.ts";
+import { casesOf, forget, notesOf, ownerNote } from "./notes.ts";
+import { releases, tick as releaseTick } from "./releases.ts";
+import { review } from "./review.ts";
 import { errorText } from "./redact.ts";
 import { snapshot } from "./snapshot.ts";
 import { Store, trace } from "./store.ts";
 import { Tools } from "./tools.ts";
-import { emptyFolder, reconcile, Trial } from "./trial.ts";
+import { BENCH } from "./bench.ts";
+import { benchRuns, emptyFolder, reconcile, Trial } from "./trial.ts";
 
 const HEARTBEAT_MS = 5_000;
 const MAX_BODY = 1_000_000;
@@ -137,6 +143,11 @@ export const serve = (options: { readonly demo: boolean; readonly ready: (url: s
         yield* get("/v2/jobs/:id", (_, __, p) => agents.job(p.id!));
         yield* get("/v2/notifications", () => agents.notifications);
         yield* get("/v2/outlook", () => Effect.all({ forecasts, comparisons, commits }));
+        yield* get("/v2/bench", (_, url) => Effect.map(benchRuns(Number(url.searchParams.get("limit") ?? 30) || 30), (runs) => ({ cases: BENCH.map((c) => ({ id: c.id, kind: c.kind, expected: c.expected })), runs })));
+        yield* get("/v2/review", () => review);
+        yield* get("/v2/causes", () => Effect.map(causes, (list) => ({ causes: list })));
+        yield* get("/v2/knowledge", (_, url) => Effect.all({ notes: notesOf(url.searchParams.get("app"), null, 100), cases: casesOf(url.searchParams.get("app"), 50) }));
+        yield* get("/v2/releases", (_, url) => releases(url.searchParams.get("app"), Number(url.searchParams.get("limit") ?? 30) || 30));
         yield* get("/v2/brief", (_, url) => {
           const q = url.searchParams, num = (k: string) => (q.has(k) ? Number(q.get(k)) : undefined);
           return brief(q.get("audience") ?? "owner", num("afterSeq"), num("throughSeq")); });
@@ -171,12 +182,17 @@ export const serve = (options: { readonly demo: boolean; readonly ready: (url: s
           ["/v2/items/:id/investigate", { keyed: (p) => agents.investigate(p.id!), code: 202 }],
           ["/v2/items/:id/lens", { command: (p) => generateLens(p.id!) }],
           ["/v2/items/:id/corrections", { keyed: (p, b) => agents.correct(p.id!, b) }],
+          ["/v2/notes", { keyed: (_, b) => ownerNote(b) }],
+          ["/v2/notes/:seq/forget", { keyed: (p) => forget(Number(p.seq)) }],
+          ["/v2/causes", { keyed: (_, b) => ownerGroup(b) }],
+          ["/v2/causes/:id/dissolve", { keyed: (p) => dissolve(p.id!) }],
           ["/v2/items/:id/fix", { keyed: (p, b) => fixes.request(p.id!, b), code: 202 }],
           ["/v2/fixes/:id/publish", { keyed: (p, b) => Effect.flatMap(basisOf(b), (basis) => fixes.publication(p.id!, basis)) }],
           ["/v2/notifications/:id/retry", { keyed: (p) => agents.retry(p.id!) }],
           ["/v2/items/:id/action", { fenced: (p, b, basis) => Effect.flatMap(act(p.id!, b, basis), decided) }],
           ["/v2/backup", { command: (_, b) => (Predicate.isString(b.file) ? store.backup(b.file).pipe(Effect.mapError((e) => apiError(409, e.message))) : apiError(400, "file is required")) }],
           ["/v2/doctor", { command: () => doctor(store, empty) }],
+          ["/v2/bench", { command: (_, b) => trial.bench(Array.isArray(b.cases) ? b.cases.filter(Predicate.isString) : null).pipe(Effect.catchTag("Unavailable", (e) => Effect.fail(apiError(503, e.message)))) }],
           [
             "/v2/trial",
             {
@@ -229,12 +245,18 @@ export const serve = (options: { readonly demo: boolean; readonly ready: (url: s
         const fixes = yield* Fixes;
         const trial = yield* Trial;
         yield* rebuild;
+        /** Under the test descriptor: how many statements the pass had written when collection ended (what follows it writes too). */
+        let collected = 0;
         const pass = Effect.gen(function* () {
           yield* reconcile(trial.driving).pipe(Effect.catchCause((cause) => Effect.logError(`reconcile: ${errorText(Cause.squash(cause))}`)));
           if (collect) yield* collector.pass;
+          collected = trace.count;
           yield* Effect.gen(function* () {
             if (collect) yield* compare;
             if (collect) yield* watchCommits;
+            if (collect) yield* latencyTick; // each endpoint before and after a release
+            if (collect) yield* releaseTick; // what each rollout contained, what started after it, where a fix got to
+            if (collect) yield* causeTick; // problems the stored facts tie together
             yield* store.expire(clock.now());
             yield* deadlines;
             if (collect) yield* agents.tick; // the demo contacts nothing
@@ -264,7 +286,7 @@ export const serve = (options: { readonly demo: boolean; readonly ready: (url: s
                     trace.killAfter = m.killAfter === null || m.killAfter === undefined ? null : Number(m.killAfter);
                   } else if (m.op === "poll") {
                     yield* pass;
-                    return { writes: trace.count };
+                    return { writes: trace.count, collected };
                   }
                   return { ok: true }; }));
               yield* answer(outcome._tag === "Success" ? outcome.value : { error: errorText(Cause.squash(outcome.cause)) }); });

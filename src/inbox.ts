@@ -51,7 +51,8 @@ export function passed(key: string, wallAt: number, delay: number, strict: boole
   return strict ? clock.mono() > live.get(key)! : clock.mono() >= live.get(key)!;
 }
 
-type Open = Set<string> & { undecided: Set<string>; raised: Set<string> };
+/** `raised`: each raised problem with the reason when Overwatch raised it (null when the owner did). */
+type Open = Set<string> & { undecided: Set<string>; raised: Map<string, string | null> };
 /** Subjects with outstanding work (a question or an investigation queued or running), and those left undecided. */
 const openJobs = Effect.gen(function* () {
   const open = new Set((yield* sql.all<{ subject: string }>("SELECT DISTINCT subject FROM jobs WHERE kind IN ('ask', 'investigation') AND state IN ('queued', 'running')")).map((r) => r.subject));
@@ -61,7 +62,9 @@ const openJobs = Effect.gen(function* () {
        AND j.created_seq = (SELECT max(created_seq) FROM jobs k WHERE k.subject = j.subject AND k.kind = 'investigation' AND k.state = 'completed')`,
     )).map((r) => r.subject));
   // Raised by the owner: its latest raise-or-decision event is a raise (Done, Later, Never or a lower ends it).
-  const raised = new Set((yield* sql.all<{ subject: string }>("SELECT subject FROM events e WHERE kind = 'raised' AND json_extract(data, '$.on') AND seq = (SELECT max(seq) FROM events f WHERE f.subject = e.subject AND f.kind IN ('raised', 'action'))")).map((r) => r.subject));
+  const raised = new Map((yield* sql.all<{ subject: string; reason: string | null }>(
+    "SELECT subject, json_extract(data, '$.reason') AS reason FROM events e WHERE kind = 'raised' AND json_extract(data, '$.on') AND seq = (SELECT max(seq) FROM events f WHERE f.subject = e.subject AND f.kind IN ('raised', 'action'))",
+  )).map((r) => [r.subject, r.reason]));
   return Object.assign(open, { undecided, raised }) as Open; });
 
 /** An incident's group now, for deciding whether a change moved it into Needs you. */
@@ -70,7 +73,7 @@ export const groupNow = Effect.fnUntraced(function* (id: string) {
   return row ? groupOf(row, yield* openJobs, Option.getOrUndefined(yield* Effect.serviceOption(AppConfig))) : null; });
 
 /** A row's group, or null once the owner has put it away. Running work wins over a raise and an undecided error. */
-function groupOf(row: Pick<Row, "way" | "active" | "severity" | "app" | "environment" | "id">, open: ReadonlySet<string> & { undecided?: ReadonlySet<string>; raised?: ReadonlySet<string> }, config?: Config): Group | null {
+function groupOf(row: Pick<Row, "way" | "active" | "severity" | "app" | "environment" | "id">, open: ReadonlySet<string> & { undecided?: ReadonlySet<string>; raised?: ReadonlyMap<string, string | null> }, config?: Config): Group | null {
   if (row.way) return null;
   if (open.has(row.id)) return "working";
   const crit = config ? policyFor(config, row.app, row.environment).critical : production(row.environment);
@@ -101,9 +104,19 @@ export const rows = Effect.gen(function* () {
   }
   // A headline is a model's words about the problem: the latest investigation reading that gave one, else an AI lens.
   const told = new Map((yield* sql.all<{ id: string; headline: string | null; summary: string | null }>(`SELECT incident AS id, json_extract(spec, '$.title') AS headline, json_extract(spec, '$.summary') AS summary FROM lenses WHERE json_extract(spec, '$.source') = 'ai' UNION ALL SELECT * FROM (SELECT j.subject, json_extract(f.body, '$.title'), json_extract(f.body, '$.summary') FROM findings f JOIN runs r ON r.id = f.run_id JOIN jobs j ON j.id = r.job_id WHERE j.kind = 'investigation' AND json_extract(f.body, '$.title') IS NOT NULL ORDER BY f.verdict = 'real', f.rowid)`)).map((t) => [t.id, t] as const));
+  // The release each problem started after, with the pull request of its first suspect, and its latest fix's standing.
+  const pullOf = new Map((yield* sql.all<{ key: string; number: number }>("SELECT c.seq || ':' || c.sha AS key, p.number FROM release_commits c JOIN pulls p ON p.url = c.pull")).map((r) => [r.key, r.number]));
+  const since = new Map((yield* sql.all<{ incident: string; seq: number; revision: string; after_ms: number | null; suspects: string }>(
+    "SELECT s.incident, d.seq, d.revision, s.after_ms, s.suspects FROM starts s JOIN deploys d ON d.seq = s.deploy_seq",
+  )).map((s) => {
+    const first = (JSON.parse(s.suspects) as Array<{ sha: string }>)[0];
+    return [s.incident, { seq: s.seq, revision: s.revision, afterMs: s.after_ms, pull: first ? pullOf.get(`${s.seq}:${first.sha}`) ?? null : null }]; }));
+  const fix = new Map((yield* sql.all<{ incident: string; number: number; state: string; shipped_seq: number | null; outcome: string | null }>(
+    "SELECT l.incident, p.number, p.state, l.shipped_seq, l.outcome FROM links l JOIN pulls p ON p.url = l.url ORDER BY l.seq",
+  )).map((l) => [l.incident, { number: l.number, state: l.state, shipped: l.shipped_seq !== null, outcome: l.outcome }]));
   return (yield* sql.all<Row>("SELECT * FROM incidents ORDER BY seq, id")).map((r) => ({
     id: r.id, title: r.title, headline: told.get(r.id)?.headline ?? null, summary: told.get(r.id)?.summary ?? null, count: r.count, exact: r.exact === 1, severity: r.severity, app: r.app, environment: r.environment,
-    source: r.source, active: r.active === 1, group: groupOf(r, open, cfg), raised: open.raised.has(r.id), decidedSeq: r.decided_seq, way: publicWay(parse<Way>(r.way)), returned: parse<{ seq: number; causeSeq: number; code: string; reason: string }>(r.returned),
+    source: r.source, active: r.active === 1, group: groupOf(r, open, cfg), raised: open.raised.has(r.id), raisedWhy: open.raised.get(r.id) ?? null, since: since.get(r.id) ?? null, pull: fix.get(r.id) ?? null, decidedSeq: r.decided_seq, way: publicWay(parse<Way>(r.way)), returned: parse<{ seq: number; causeSeq: number; code: string; reason: string }>(r.returned),
     seenSeq: r.seen_seq, firstSeq: r.first_seq, lastSeq: r.seq, firstMs: r.first_ms, lastMs: r.last_ms, spark: spark.get(r.id) ?? Array(24).fill(0),})); });
 
 /** Distinct admissions of a problem over the trailing day, by the event time of each occurrence. */
@@ -156,6 +169,15 @@ export const afterDeploy = Effect.fnUntraced(function* (w: Writer, app: string, 
     const way = parse<Way>(row.way)!;
     if (way.kind === "later" && !way.when && way.untilMs === null && deploySeq > way.seq) yield* ret(w, row, "deploy", deploySeq, way.seq, `Deployed ${revision.slice(0, 12)} since Later.`);
   }});
+
+/** A fix shipped and the problem went on: it returns if it was put away, and otherwise is raised into Needs you. */
+export const stillHappening = Effect.fnUntraced(function* (w: Writer, id: string, causeSeq: number, reason: string) {
+  const row = yield* get(id);
+  if (!row) return;
+  const way = parse<Way>(row.way), before = yield* groupNow(id);
+  if (way) yield* ret(w, row, "unfixed", causeSeq, way.seq, reason);
+  else yield* w.event("raised", id as Clean, { on: true, by: "overwatch", reason });
+  yield* announce(w, id, before, causeSeq); });
 
 /** A finding on a problem brings it back when it was put away until something changes. */
 export const afterFinding = Effect.fnUntraced(function* (w: Writer, subject: string, findingSeq: number, verdict: string) {
@@ -219,7 +241,16 @@ const applyAction = Effect.fnUntraced(function* (w: Writer, id: string, body: Re
   }
   // Raise: worth the owner's look, so in Needs you until it is put away or lowered. Link: a pull request made for it.
   if (action === "raise" || action === "lower") return way ? yield* apiError(409, "it is put away; put it back first") : { seq: yield* w.event("raised", id as Clean, { on: action === "raise" }) };
-  if (action === "link") { const pr = Predicate.isString(body.url) ? /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/(\d+)\/?$/.exec(body.url) : null; return pr ? { seq: yield* w.event("linked", id as Clean, { url: body.url, number: Number(pr[1]), title: Predicate.isString(body.title) ? clean(body.title, 200) : null }) } : yield* apiError(400, "url is a pull request address: https://host/owner/repo/pull/N"); }
+  if (action === "link") {
+    const pr = Predicate.isString(body.url) ? /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/(\d+)\/?$/.exec(body.url) : null;
+    if (!pr) return yield* apiError(400, "url is a pull request address: https://host/owner/repo/pull/N");
+    const url = clean(pr[0].replace(/\/$/, ""), 300), title = Predicate.isString(body.title) ? clean(body.title, 200) : null;
+    const seq = yield* w.event("linked", id as Clean, { url, number: Number(pr[1]), title });
+    // The link is kept as a row too, so the pull request can be followed to its merge and its release (src/releases.ts).
+    yield* w.run("INSERT OR IGNORE INTO pulls (url, app, number, title) VALUES (?, ?, ?, ?)", url, row.app as Clean, Number(pr[1]), title);
+    yield* w.run("INSERT OR IGNORE INTO links (incident, url, origin, seq) VALUES (?, ?, 'session', ?)", id as Clean, url, seq);
+    return { seq };
+  }
   if (action !== "done" && action !== "later" && action !== "never") return yield* apiError(400, "action is done, later, never, undo, seen, raise, lower or link");
   const untilMs = body.untilMs === undefined || body.untilMs === null ? null : int(body.untilMs);
   const when = body.when === undefined || body.when === null ? null : body.when;
@@ -279,6 +310,8 @@ const attribution = Effect.fnUntraced(function* (subject: string) {
     ? subject.slice(4).split("/")
     : subject.startsWith("src:")
       ? subject.slice(4).split("/").slice(0, 2)
+      : subject.startsWith("cause:")
+        ? Object.values((yield* sql.get<{ app: string; environment: string }>("SELECT i.app, i.environment FROM cause_members m JOIN incidents i ON i.id = m.incident WHERE m.cause = ? ORDER BY m.seq, i.id LIMIT 1", subject.slice(6))) ?? {})
       : Object.values((yield* sql.get<{ app: string; environment: string }>("SELECT app, environment FROM incidents WHERE id = ?", subject)) ?? {});
   return (yield* sql.get<{ revision: string }>("SELECT revision FROM deploys WHERE app = ? AND environment = ? ORDER BY seq DESC LIMIT 1", String(place[0] ?? ""), String(place[1] ?? "")))?.revision ?? null; });
 
@@ -299,6 +332,8 @@ export const label = Effect.fnUntraced(function* (subject: string) {
   const config = yield* AppConfig;
   if (subject.startsWith("env:")) return config.watchers.some((w) => `env:${w.app}/${w.environment}` === subject) ? subject.slice(4).replace("/", " / ") : null;
   if (subject.startsWith("src:")) return config.sources.some((s) => `src:${s.id}` === subject) ? subject.slice(4).replaceAll("/", " / ") : null;
+  // A cause several problems share is a subject too: it can be asked about and opened like a problem.
+  if (subject.startsWith("cause:")) return (yield* sql.get<{ title: string }>("SELECT title FROM causes WHERE id = ? AND dissolved = 0", subject.slice(6)))?.title ?? null;
   return (yield* sql.get<{ title: string }>("SELECT title FROM incidents WHERE id = ?", subject))?.title ?? null; });
 
 /** GET /v2/focus */

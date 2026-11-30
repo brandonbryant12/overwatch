@@ -1,6 +1,6 @@
 ---
 name: overwatch
-description: Read and act on the owner's Overwatch inbox from any OpenCode session - problems by group, per-environment policies, slow spans, read-only database inspection, watched commits, outlook forecasts, evidence, investigations, briefs, search, and the three ways out with undo.
+description: Read and act on the owner's Overwatch inbox from any OpenCode session - problems by group, the release and commits each began after, pull requests followed to their release, per-environment policies, read-only Datadog, cluster and database inspection, checkouts and worktrees, what earlier investigations learned, problems that share a cause, briefs, search, and the three ways out with undo.
 ---
 
 # Overwatch
@@ -15,7 +15,9 @@ cannot use them (except `ow_db`, which investigation/challenge/answer runs can u
 
 - `ow_inbox {}`: the inbox, `{seq, groups: {needsYou, new, working, quiet}}`, each a list of problem IDs in the
   order the page shows them. Start here.
-- `ow_get {id}`: one problem in full: title, app and environment, `count` with `exact` (false means the total is a
+- `ow_get {id}`: one problem in full (`started`: the release it was first seen after, with that release's commits,
+  their pull requests and why any stands out; `pulls`: the pull requests made for it and how far each has got, from
+  open to merged, released and whether the problem stopped; `related`; `notes`): title, app and environment, `count` with `exact` (false means the total is a
   lower bound: part of the time was not fully read), its way out, why it came back, findings with the evidence each
   claim cites, investigations (verdict, how the readings voted, what the challenger did), structured `lens` / `lenses`,
   fix attempts (diff, sandbox verification, draft PR link), staging `comparison`, questions and their answers,
@@ -37,6 +39,32 @@ cannot use them (except `ow_db`, which investigation/challenge/answer runs can u
   read-only `sql` (`SELECT`/`WITH`/`EXPLAIN`/`SHOW` only, single statement, no writes/comments/CLI escapes) works only
   when that target opts into `allowSelect: true`. Every query runs with engine-level read-only enforcement, a 10 s
   timeout, and redaction on the returned `{target, output, truncated}`.
+- `ow_repo {action, app?, ref?, name?}`: the checkouts. `places` lists every app's checkout folder, what each
+  environment runs and is read from, and the worktrees made for it: call it when you need to know where the code is.
+  `fetch` updates what the remote has; `branches` lists recent branches. `worktree` (with `app` and `ref`, a commit
+  SHA or a branch such as a colleague's) makes a folder under Overwatch's data directory with that commit checked out,
+  HEAD detached, and returns its `path`: open and work there. The owner's own checkout and its branch are never
+  touched. `worktrees` lists them; `remove` (with `name`) removes one, unless it holds uncommitted work.
+- `ow_datadog {kind, query, minutes?, until?, app, environment}`: ask Datadog, read-only, over the last `minutes`
+  (default 60) ending at `until` (epoch ms) or now. `metric`: any metric query; `logs` and `spans`: the newest
+  matching a search; `latency`: count, median and p95 per endpoint for a span search. To see whether a release made
+  something slower, ask twice: once ending at its rollout, once after it.
+- `ow_kube {what, app, environment, pod?, container?, minutes?, previous?}`: read an environment's cluster:
+  `pods`, `deployments`, `replicasets`, `statefulsets`, `events` or `usage` as a table, or `logs` of one container.
+- `ow_cases {app?, text?}`: what is known from before: past investigations (verdict, cause, what was ruled out,
+  whether the fix held) and kept notes, optionally only those that contain `text`. Read it before investigating
+  something that may have happened before.
+- `ow_related {id}`: other problems near this one (the same release, the same commit, the same words in another
+  environment, the same half hour) and the app's other open problems, each with why.
+- `ow_review {}`: what is worth improving, from the last week of stored facts: problems that keep coming back,
+  files that more than one problem's suspect commit changed, releases that problems began after, fixes that did not
+  hold or are still not released, and endpoints still slower than before their release. Start here when the owner
+  asks what to fix properly or where the code keeps hurting.
+- `ow_note {text, incident?, app?}`: keep one thing worth knowing next time (a check that paid off, a dead end, a
+  fact about the system). Later investigations read it. It only adds knowledge, so it needs no confirmation.
+- `ow_group {title, summary?, kind?, incidents}`: name a cause that two or more problems of one app share
+  (`kind: "root_cause"` or `"design"` for a design issue). The owner sees it as one page that reads them together.
+  Confirm with the owner first.
 - `ow_investigate {id}`: queue a manual multi-reader investigation + challenger pass for a problem (including
   `policy.investigate: false` watch-only environments) on demand. Confirm with the owner first, just like `ow_act`.
 - `ow_correct {app, text, incident?, environment?}`: persist a cleaned playbook correction for `app` (optionally tied
@@ -80,7 +108,10 @@ cannot use them (except `ow_db`, which investigation/challenge/answer runs can u
    `ow_act {"id": "<problem>", "action": "link", "url": "<pull request address>", "title": "<its title>"}` right away.
    This only records the link, so it needs no confirmation; tell the owner you did it. If several problems share the
    fix, link it to each. If you are unsure which problem a pull request belongs to, ask.
-7. **Close the loop after debugging**: once you and the owner confirm root cause or a standing triage rule, propose an
+7. **Leave what you learned**: when a check pays off or a lead turns out to be a dead end, call `ow_note` so the
+   next investigation starts from it. When several problems turn out to share one root cause or a design issue,
+   say so to the owner and, with their yes, name it with `ow_group`.
+8. **Close the loop after debugging**: once you and the owner confirm root cause or a standing triage rule, propose an
    `ow_correct` playbook entry so future investigations inherit it, and confirm before calling `ow_act` to put the
    problem away (or `ow_act {id, action: "undo", actionSeq: way.seq}` to take a way out back).
 
@@ -113,9 +144,30 @@ When starting directly from an OpenCode session or continuing a pasted handoff:
 - Run a named template first (e.g. `ow_db {"target": "checkout/prod-us-east/primary", "query": "active_locks", "params": {"limit": 20}}`), which works safely even when `allowSelect` is `false`.
 - Use ad-hoc `sql` only on targets that explicitly enable `allowSelect: true` (such as staging or local dev), keeping queries narrow with explicit `LIMIT`s.
 
+### 6. Investigating Someone's Branch Without Touching the Owner's Checkout
+- `ow_repo {"action": "places"}` to see where the app's checkout is and what each environment runs.
+- `ow_repo {"action": "fetch", "app": "<app>"}`, then `ow_repo {"action": "branches", "app": "<app>"}` to find it.
+- `ow_repo {"action": "worktree", "app": "<app>", "ref": "<branch>"}` and work in the returned `path`. HEAD is
+  detached there: `git switch -c <name>` before committing. Remove it with `ow_repo {"action": "remove", ...}` when done.
+
+### 7. "Is It Slower Since This Release?"
+- `ow_get {id}` gives `started.release` (its `revision`, `previous` and rollout time `atMs`) and its suspect commits.
+- `ow_datadog {"kind": "latency", "query": "service:<svc>", "minutes": 60, "until": <atMs>, ...}` for before, and the
+  same without `until` (or with a later one) for after; compare each endpoint's median and p95.
+- `ow_cases {"app": "<app>", "text": "<endpoint or word>"}` to see whether it has been investigated before.
+
 ## Examples
 
 ```
+ow_repo {"action": "places"}
+ow_repo {"action": "worktree", "app": "checkout", "ref": "fix/pool-size"}
+ow_datadog {"kind": "latency", "query": "service:checkout", "minutes": 60, "app": "checkout", "environment": "prod-us-east"}
+ow_kube {"what": "pods", "app": "checkout", "environment": "prod-us-east"}
+ow_cases {"app": "checkout", "text": "pool"}
+ow_related {"id": "inc_4f1c..."}
+ow_review {}
+ow_note {"incident": "inc_4f1c...", "text": "The pool size is set per environment in config/database.json."}
+ow_group {"title": "Limits are tuned in one shared config file", "kind": "design", "incidents": ["inc_4f1c...", "inc_9a2b..."]}
 ow_inbox {}
 ow_get {"id": "inc_4f1c..."}
 ow_handoff {"id": "inc_4f1c..."}

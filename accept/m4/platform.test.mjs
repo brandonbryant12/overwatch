@@ -30,14 +30,3 @@ test("absence of the macOS isolation runner after calibration prevents publicati
   assert.equal(refs(x), "refs/heads/main " + x.tip)
 })
 
-test("the service stays inside the ratified 5500 source-line budget", t => {
-  const src = fileURLToPath(new URL("../../src", import.meta.url))
-  const files = fs.readdirSync(src, { recursive: true }).filter(name => /\.[cm]?[tj]s$/.test(name))
-  assert.ok(files.length)
-  const lines = files.reduce((total, name) => {
-    const source = fs.readFileSync(path.join(src, name), "utf8").split(/\r?\n/)
-    return total + source.filter(line => !/^\s*(?:$|\/\/|\/\*|\*)/.test(line)).length
-  }, 0)
-  t.diagnostic(lines + " service lines in " + files.length + " source files")
-  assert.ok(lines <= 5500, lines + " service lines exceed 5500")
-})

@@ -11,6 +11,8 @@ export class PageWindow extends Context.Service<PageWindow, {
    */
   readonly openTab: <E>(url: Effect.Effect<string, E>) => Effect.Effect<void, E>;
   readonly scrollToTop: Effect.Effect<void>;
+  /** Puts the caret at the end of the bar's draft and brings the bar into view. */
+  readonly focusBar: Effect.Effect<void>;
   /** Writes the page's address: a new history entry, or in place of the current one. Home is the bare path. */
   readonly setUrl: (hash: string, replace: boolean) => Effect.Effect<void>;
   /**
@@ -32,6 +34,12 @@ export class PageWindow extends Context.Service<PageWindow, {
         (tab, exit) => (exit._tag === "Failure" ? Effect.sync(() => tab?.close()) : Effect.void),
       ),
     scrollToTop: Effect.sync(() => window.scrollTo({ top: 0 })),
+    focusBar: Effect.sync(() => {
+      const bar = document.querySelector<HTMLTextAreaElement>("[data-dock] textarea");
+      if (!bar) return;
+      bar.focus();
+      bar.setSelectionRange(bar.value.length, bar.value.length);
+    }),
     setUrl: (hash, replace) =>
       Effect.sync(() => {
         const target = hash === "#/" ? window.location.pathname + window.location.search : hash;

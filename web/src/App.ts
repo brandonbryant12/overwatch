@@ -172,6 +172,19 @@ export const AppMessage = TaggedEnum({
   CopiedHandoff: { handles: Schema.Number },
   FailedCopy: { reason: Schema.String },
   RequestedFind: { text: Schema.String },
+  // Talking a problem through, and tying problems together
+  RequestedDraft: { text: Schema.String },
+  RequestedNote: { text: Schema.String, investigate: Schema.Boolean },
+  RequestedForget: { seq: Schema.Number },
+  RequestedGroup: { title: Schema.String, incidents: Schema.Array(Schema.String) },
+  RequestedDissolve: { id: Schema.String },
+  RequestedDoneAll: { ids: Schema.Array(Schema.String) },
+  SucceededNote: { investigate: Schema.Boolean },
+  SucceededForget: {},
+  SucceededGroup: { id: Schema.String },
+  SucceededDissolve: {},
+  SucceededDoneAll: { count: Schema.Number },
+  CompletedFocusBar: {},
   AskedAgent: { mode: Schema.String },
   FailedAsk: { message: Schema.String },
   SubmittedWayOut: { body: WayOutBody },
@@ -319,6 +332,71 @@ const Investigate = Command.define("Investigate", {
       const api = yield* Overwatch;
       yield* api.investigate(id, (yield* api.focus(id)).requestKey);
     }).pipe(Effect.match({ onSuccess: () => AppMessage.SucceededInvestigate(), onFailure: failed })),
+});
+
+/** Something the agents should know about a problem; with `investigate`, a new investigation that reads it follows. */
+const AddNote = Command.define("AddNote", {
+  args: { id: Schema.String, text: Schema.String, investigate: Schema.Boolean },
+  messages: [AppMessage.SucceededNote, AppMessage.FailedRequest],
+  execute: ({ id, text, investigate }) =>
+    Effect.gen(function* () {
+      const api = yield* Overwatch;
+      yield* api.note({ incident: id }, text, (yield* api.focus(id)).requestKey);
+      if (investigate) yield* api.investigate(id, (yield* api.focus(id)).requestKey);
+    }).pipe(Effect.match({ onSuccess: () => AppMessage.SucceededNote({ investigate }), onFailure: failed })),
+});
+
+/** A kept note is forgotten: nobody reads it again. `subject` is what is on screen, for the request key. */
+const ForgetNote = Command.define("ForgetNote", {
+  args: { subject: Schema.String, seq: Schema.Number },
+  messages: [AppMessage.SucceededForget, AppMessage.FailedRequest],
+  execute: ({ subject, seq }) =>
+    Effect.gen(function* () {
+      const api = yield* Overwatch;
+      yield* api.forget(seq, (yield* api.focus(subject)).requestKey);
+    }).pipe(Effect.match({ onSuccess: () => AppMessage.SucceededForget(), onFailure: failed })),
+});
+
+/** Problems the owner reads as one cause. They stay separate problems. */
+const GroupProblems = Command.define("GroupProblems", {
+  args: { subject: Schema.String, title: Schema.String, incidents: Schema.Array(Schema.String) },
+  messages: [AppMessage.SucceededGroup, AppMessage.FailedRequest],
+  execute: ({ subject, title, incidents }) =>
+    Effect.gen(function* () {
+      const api = yield* Overwatch;
+      return yield* api.group({ title, summary: "Grouped by you as one cause.", incidents }, (yield* api.focus(subject)).requestKey);
+    }).pipe(Effect.match({ onSuccess: (id) => AppMessage.SucceededGroup({ id }), onFailure: failed })),
+});
+
+const DissolveCause = Command.define("DissolveCause", {
+  args: { id: Schema.String },
+  messages: [AppMessage.SucceededDissolve, AppMessage.FailedRequest],
+  execute: ({ id }) =>
+    Effect.gen(function* () {
+      const api = yield* Overwatch;
+      yield* api.dissolve(id, (yield* api.focus(`cause:${id}`)).requestKey);
+    }).pipe(Effect.match({ onSuccess: () => AppMessage.SucceededDissolve(), onFailure: failed })),
+});
+
+/** Done on every open problem of a cause, one after another; each returns on its own if it happens again. */
+const DoneAll = Command.define("DoneAll", {
+  args: { ids: Schema.Array(Schema.String) },
+  messages: [AppMessage.SucceededDoneAll, AppMessage.FailedRequest],
+  execute: ({ ids }) =>
+    Effect.gen(function* () {
+      const api = yield* Overwatch;
+      for (const id of ids) yield* api.act(id, { action: "done" });
+    }).pipe(Effect.match({ onSuccess: () => AppMessage.SucceededDoneAll({ count: ids.length }), onFailure: failed })),
+});
+
+/** Puts the caret in the bar, after a starter question was placed in it. */
+const FocusBar = Command.define("FocusBar", {
+  messages: [AppMessage.CompletedFocusBar],
+  execute: Effect.gen(function* () {
+    const page = yield* PageWindow;
+    yield* page.focusBar;
+    return AppMessage.CompletedFocusBar();
+  }),
 });
 
 /** F: a fix proposal on the latest investigation; the answer, a proposal or the rule that stops it, appears in place. */
@@ -508,7 +586,8 @@ const readAgain = (model: AppModel) => (m.isIncident(model.focus) && model.snaps
 const dockProps = (model: AppModel): Dock.Props => {
   const detail = detailOf(model);
   const focused = m.isIncident(model.focus) ? incidentOf(model, model.focus) ?? detail?.incident : undefined;
-  const label = model.focus === null ? "" : focused ? `${focused.app} ${focused.environment} · ${headlineOf(focused)}` : model.focus.slice(4).replaceAll("/", " / ");
+  const cause = model.focus?.startsWith("cause:") ? model.snapshot?.sharedCauses?.find((c) => `cause:${c.id}` === model.focus) : undefined;
+  const label = model.focus === null ? "" : focused ? `${focused.app} ${focused.environment} · ${headlineOf(focused)}` : cause ? `${cause.app} · shared cause · ${cause.title}` : model.focus.startsWith("cause:") ? "shared cause" : model.focus.slice(4).replaceAll("/", " / ");
   return { focus: model.focus, label, down: down(model), overlay: model.overlay !== null };
 };
 
@@ -561,6 +640,12 @@ const foldStage = Update.foldChild({
         RequestedToggleWhatsNewWindow: () => AppMessage.ToggledWhatsNewWindow(),
         Copied: ({ text }) => AppMessage.CopiedText({ text }),
         FailedCopy: ({ reason }) => AppMessage.FailedCopy({ reason }),
+        RequestedDraft: ({ text }) => AppMessage.RequestedDraft({ text }),
+        RequestedNote: ({ text, investigate }) => AppMessage.RequestedNote({ text, investigate }),
+        RequestedForget: ({ seq }) => AppMessage.RequestedForget({ seq }),
+        RequestedGroup: ({ title, incidents }) => AppMessage.RequestedGroup({ title, incidents }),
+        RequestedDissolve: ({ id }) => AppMessage.RequestedDissolve({ id }),
+        RequestedDoneAll: ({ ids }) => AppMessage.RequestedDoneAll({ ids }),
       }),
     ),
 });
@@ -894,8 +979,38 @@ const step = (model: AppModel, message: AppMessage): Return => {
     }
     case "FailedCopy": return say(model, `Copy failed: ${message.reason}`, "error");
     case "RequestedFind": return openFind(message.text);
+    case "RequestedDraft": {
+      // A starter question goes into the bar as if typed, with the caret after it: Enter sends it, or the owner changes it first.
+      const filled = Dock.update(model.dock, Dock.Message.UpdatedDraft({ value: message.text }), dockProps(model));
+      return go({ ...model, dock: filled.model }, ...Command.mapMessages(filled.commands ?? [], toDock), FocusBar());
+    }
+    case "RequestedNote":
+      return m.isIncident(model.focus) && !down(model) ? go(model, AddNote({ id: model.focus, text: message.text, investigate: message.investigate })) : say(model, "Service not answering");
+    case "RequestedForget": {
+      // The request key is asked for what is on screen; an app's page has nothing in focus, so one of its environments stands in.
+      const subject = model.focus ?? model.snapshot?.environments.find((e) => e.app === model.app)?.subject ?? null;
+      return subject !== null && !down(model) ? go(model, ForgetNote({ subject, seq: message.seq })) : go(model);
+    }
+    case "RequestedGroup":
+      return model.focus !== null && !down(model) ? go(model, GroupProblems({ subject: model.focus, title: message.title, incidents: [...message.incidents] })) : go(model);
+    case "RequestedDissolve":
+      return down(model) ? go(model) : go(model, DissolveCause({ id: message.id }));
+    case "RequestedDoneAll":
+      return down(model) || !message.ids.length ? go(model) : go(model, DoneAll({ ids: [...message.ids] }));
+    case "SucceededNote":
+      return also(say(model, message.investigate ? "Noted. A new investigation is queued and will read it." : "Noted. Every agent that looks at this problem from now on reads it.", "ok"), ...readAgain(model));
+    case "SucceededForget":
+      return also(say(model, "Forgotten: nobody reads that note again.", "ok"), ...readAgain(model));
+    case "SucceededGroup":
+      return also(navigate(routeHash({ kind: "cause", id: message.id })), ScrollToTop());
+    case "SucceededDissolve":
+      return also(say({ ...model, focus: null, app: null, investigation: null }, "Dissolved. The problems are as they were.", "ok"), ScrollToTop());
+    case "SucceededDoneAll":
+      return say(model, `Marked ${message.count} done. Each comes back if it happens again.`, "ok");
+    case "CompletedFocusBar":
+      return go(model);
     case "AskedAgent":
-      return also(say(model, message.mode === "new" ? "Queued: an agent answers here, under Questions." : "Added to the queued request.", "ok"), ...readAgain(model));
+      return also(say(model, message.mode === "new" ? "Queued: an agent answers under Talk it through." : "Added to the queued request.", "ok"), ...readAgain(model));
     case "FailedAsk": return also(say(model, message.message, "error"), ...readAgain(model));
     case "SubmittedWayOut": {
       const basis = model.overlay?._tag === "Later" || model.overlay?._tag === "Never" ? model.overlay.basis : undefined;

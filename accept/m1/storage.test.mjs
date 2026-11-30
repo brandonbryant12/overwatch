@@ -129,8 +129,17 @@ test("offline restore preserves history, next sequence, rows and old target on r
   await x.start()
   x.world({ lines: [[stamp, "ERROR saved"]] })
   await x.poll()
-  const before = await x.status(),
-    file = x.dir("backup.sqlite")
+  // A pass can leave one write behind it (a notice parked for the missing helper is recorded just after the pass
+  // answers), so the state is read once the sequence has stopped moving. Under load the write used to land between
+  // this read and the backup and fail the comparison below (seen on CI, and locally on 2026-11-30).
+  let before = await x.status()
+  for (let quiet = 0; quiet < 3; ) {
+    await new Promise((r) => setTimeout(r, 40))
+    const again = await x.status()
+    quiet = again.seq === before.seq ? quiet + 1 : 0
+    before = again
+  }
+  const file = x.dir("backup.sqlite")
   const backup = await x.json("backup", ["--to", file])
   assert.equal(backup.seq, before.seq)
   assert.equal((await x.cli("restore", ["--from", file])).code, 3)

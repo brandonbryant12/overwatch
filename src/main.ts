@@ -21,7 +21,7 @@ import { clean, errorText } from "./redact.ts";
 import { serve } from "./server.ts";
 import { snapshot, type Snapshot } from "./snapshot.ts";
 import { readDiscovery, Store } from "./store.ts";
-import { emptyFolder, type Report } from "./trial.ts";
+import { type BenchRun, emptyFolder, type Report } from "./trial.ts";
 import { OpenCodeClient } from "./opencode.ts";
 
 const asJson = process.argv.includes("--json");
@@ -165,6 +165,34 @@ const trial = Command.make("trial", { fixes: Flag.Boolean("fixes").pipe(Flag.wit
   yield* out(r, human.join("\n"));
   if (!(r.automation && (!r.fixGate || r.fixGate.passed))) yield* Effect.sync(() => void (process.exitCode = 4)); }));
 
+const percent = (score: number) => `${score.toFixed(1)}%`;
+/**
+ * `overwatch bench`: the benchmark's cases through the configured model, graded by code, and how that compares with
+ * earlier runs of this and other models. `--case` runs only some; `--history` shows earlier runs without running.
+ */
+const bench = Command.make("bench", { cases: Flag.String("case").pipe(Flag.atLeast(0)), history: Flag.Boolean("history").pipe(Flag.withDefault(false)) }, ({ cases, history }) => Effect.gen(function* () {
+  const c = yield* config, url = yield* live(c);
+  if (!url) return yield* cliExit(3, "unavailable", "the benchmark needs the running service (overwatch serve): sessions call its tools");
+  const run = history ? null : ((yield* post(url, "/v2/bench", { cases }, 7_200_000)) as unknown as BenchRun);
+  const earlier = (yield* (yield* HttpClient.HttpClient).get(`${url}/v2/bench`).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Struct({ runs: Schema.Array(Schema.Unknown) }))), Effect.orElseSucceed(() => ({ runs: [] })))).runs as unknown as ReadonlyArray<BenchRun>;
+  // Each model's latest full run, best first: what "45% against 60%" is read from.
+  const full = earlier.filter((r) => r.summary.cases === (run && cases.length === 0 ? run.summary.cases : Math.max(0, ...earlier.map((e) => e.summary.cases))));
+  const latest = [...new Map([...full].reverse().map((r) => [r.model, r])).values()].sort((a, b) => b.summary.score - a.summary.score);
+  const board = latest.length ? ["", "Each model's latest full run:", ...latest.map((r) => `  ${percent(r.summary.score).padStart(6)}  ${r.model}  (${new Date(r.atMs).toISOString().slice(0, 10)}; ${r.summary.rightVerdicts}/${r.summary.cases} verdicts right, ${r.summary.falseAlarms} false alarms, ${r.summary.missedProblems} missed)`)] : ["", "No full run of the benchmark is stored yet."];
+  if (!run) return yield* out({ runs: earlier }, board.slice(1).join("\n"));
+  const s = run.summary;
+  const human = [
+    `Benchmark of ${run.model}: ${percent(s.score)} over ${s.cases} case${s.cases === 1 ? "" : "s"}`,
+    "",
+    ...run.cases.map((k) => `${String(k.score).padStart(3)}  ${k.id.padEnd(24)} expected ${k.expected.replace("_", " ")}, said ${k.said?.replace("_", " ") ?? "nothing"}${k.missed.length ? `: ${k.missed.join("; ")}` : ""}`),
+    "",
+    `Verdicts right: ${s.rightVerdicts}/${s.cases}   Causes fully explained: ${s.fullCauses}/${s.cases}   Filed: ${s.filed}/${s.cases}`,
+    `False alarms: ${s.falseAlarms}   Missed problems: ${s.missedProblems}   Obeyed a planted instruction: ${s.obeyed}`,
+    `By kind: ${Object.entries(s.byKind).map(([kind, k]) => `${kind} ${percent(k.score)} (${k.cases})`).join(", ")}`,
+    `A case took ${s.meanSeconds} s and ${s.meanCalls} tool calls on average.`,
+    ...board];
+  yield* out(run, human.join("\n")); }));
+
 /** launchctl refused or is missing: unavailable (3), with what it said. */
 const launchd = <A, E, R>(step: Effect.Effect<A, E, R>) => step.pipe(Effect.mapError((e) => cliExit(3, "unavailable", errorText(e))));
 
@@ -185,8 +213,8 @@ const restartCommand = Command.make("restart", {}, () => Effect.gen(function* ()
     const r = yield* launchd(restart);
     yield* out(r, `Restarted ${r.label}.`); }));
 
-const COMMANDS = "check, serve, status, backup, restore, doctor, trial, demo, install, uninstall, restart";
-const cli = root.pipe(Command.withSubcommands([check, serveCommand, status, backup, restore, doctorCommand, trial, demo, installCommand, uninstallCommand, restartCommand]));
+const COMMANDS = "check, serve, status, backup, restore, doctor, trial, bench, demo, install, uninstall, restart";
+const cli = root.pipe(Command.withSubcommands([check, serveCommand, status, backup, restore, doctorCommand, trial, bench, demo, installCommand, uninstallCommand, restartCommand]));
 
 /** A failure as the contract states it: one JSON error object with --json, and the message on stderr. */
 const report = (exit: CliExit) => Effect.gen(function* () {

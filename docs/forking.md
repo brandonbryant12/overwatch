@@ -18,7 +18,7 @@ Keep your fork's diff small so `git fetch upstream && git merge upstream/main` s
 | **OpenCode owner skill** | `skills/overwatch/SKILL.md` | **Fork-extensible.** Append internal runbook links, cluster login commands, or QA environment conventions while keeping the core MCP tool instructions (`ow_inbox`, `ow_get`, `ow_handoff`, `ow_search`, `ow_act`, `undo`, `ow_correct`, `ow_investigate`, `ow_brief`, `ow_outlook`, `ow_db`). |
 | **App playbooks** | `<dataDir>/playbooks/<app>.jsonl` | **Database-owned per laptop.** Written through "Was this right?" (`y`) or owner MCP `ow_correct`; never hand-edited. |
 | **Custom adapters & integrations** | `src/config.ts`, `src/collect.ts`, `src/failures.ts`, `src/<adapter>.ts` | **Only if adding a new telemetry provider, webhook, or internal RPC tool.** See Section 7 ("What's Intentionally Left for Corporate Forks") below. |
-| **UI & Declarative GenUI** | `web/src/` (`web/dist/`) | **Upstream-preferred.** `web/` is outside the 5,500-line `src/` budget; see [genui.md](genui.md) for adding custom declarative lens blocks if needed. |
+| **UI & Declarative GenUI** | `web/src/` (`web/dist/`) | **Upstream-preferred.** See [genui.md](genui.md) for adding custom declarative lens blocks if needed. |
 
 **Recommended Git workflow:**
 
@@ -197,7 +197,7 @@ security add-generic-password -s overwatch -a checkout-ro-dsn -w
 
 ## 7. What's Intentionally Left for Corporate Forks (Recipes)
 
-Overwatch core is intentionally capped at **`<= 5,500` nonblank, noncomment lines in `src/`** (enforced by `accept/m4/platform.test.mjs`) with zero extra npm dependencies (`AGENTS.md`). Keeping the kernel small means every invariant — single SQLite writer, `Permit`-gated outbound effects, handle-bound evidence, and `ProviderTime` freshness — stays auditable in one sitting and upstream merges stay clean.
+Overwatch core has zero extra npm dependencies (`AGENTS.md`) and no line cap (removed 2026-11-30). Keeping the kernel focused means every invariant — single SQLite writer, `Permit`-gated outbound effects, handle-bound evidence, and `ProviderTime` freshness — stays auditable in one sitting and upstream merges stay clean.
 
 Company-specific transports, internal telemetry backends, and bespoke RPC clients belong in your corporate fork rather than core:
 
@@ -213,7 +213,7 @@ TypeScript's exhaustive checks enforce every seam when adding a new `Source` kin
 2. **`src/collect.ts` (`IDENTITY`)**: List every connection-identifying field so `endpoint()` shares auth/unreachable refusals only between identical endpoints.
 3. **`src/collect.ts` (`Collector.reader`)**: Return `Reading`s carrying `ProviderTime` timestamps (created via `time()` in `src/parse.ts`; reserve `answered()` strictly for live reads inside `src/collect.ts`) and deduplicate occurrences by keys made solely from the source's own data.
 4. **`src/failures.ts` (`fixFor`)**: Provide the human-actionable repair message for every `FailureKind` (`signin`, `permission`, `rate`, `unreachable`, `config`).
-5. **Invariants (`test/classes.test.ts`)**: Run external CLIs only through `src/exec.ts`, add any new HTTP adapter file to the allowlist in `test/classes.test.ts`, and keep `src/` within `5,500` lines.
+5. **Invariants (`test/classes.test.ts`)**: Run external CLIs only through `src/exec.ts`, add any new HTTP adapter file to the allowlist in `test/classes.test.ts`.
 
 ### Recipe C: Custom DB Drivers (ClickHouse, BigQuery, Oracle) & Internal Read-Only RPC Tools
 Overwatch avoids third-party JS driver packages (`pg`, `mysql2`, SQL parsers) so the core stays dependency-free and enforces read-only mode at the database engine boundary.

@@ -365,7 +365,13 @@ export function outlookNext(x: (Partial<Forecast> & Partial<Comparison>) | null 
 }
 
 /** Subjects other than problems: environments ("env:") and sources ("src:"). */
-export const isIncident = (subject: string | null): subject is string => subject !== null && !subject.startsWith("env:") && !subject.startsWith("src:");
+/** Who a kept note is from, in words. */
+export const NOTE_WHO: Record<string, string> = { owner: "You", agent: "An investigation", session: "An OpenCode session", overwatch: "Overwatch" };
+/** How a shared cause came to be, and what kind of thing it is, in words. */
+export const CAUSE_BY: Record<string, string> = { overwatch: "Overwatch found this from what it stored", agent: "The investigating agents named this", session: "An OpenCode session named this", owner: "You grouped these" };
+export const CAUSE_KIND: Record<string, string> = { release: "One release", same_problem: "One problem in more than one place", root_cause: "A shared root cause", design: "A design issue" };
+
+export const isIncident = (subject: string | null): subject is string => subject !== null && !subject.startsWith("env:") && !subject.startsWith("src:") && !subject.startsWith("cause:");
 
 // ---------------------------------------------------------------- What's new
 

@@ -12,13 +12,14 @@ import { Cause, Context, Effect, Fiber, FiberSet, FileSystem, Layer, Path } from
 import { ChildProcessSpawner } from "effect/process";
 import { createHash, randomBytes } from "node:crypto";
 import { converse, DATA, FILE_FINDING, INVESTIGATOR_GUIDANCE, Slots, withSlot } from "./agents.ts";
+import { BENCH, BENCH_MARKER, type BenchCase, type BenchCaseReport, benchPrompt, type BenchSummary, type Filed, grade, ROLLOUT_MS, seed as seedCase, summarize, type Verdict } from "./bench.ts";
 import { AppConfig, type Config } from "./config.ts";
 import { clock } from "./clock.ts";
-import { type Full, Unavailable } from "./errors.ts";
+import { type ApiError, apiError, type Full, Unavailable } from "./errors.ts";
 import { run as exec, scratch } from "./exec.ts";
 import { after, emptyFolder, OpenCodeClient } from "./opencode.ts";
 import { errorText } from "./redact.ts";
-import { type Clean, Store, sql } from "./store.ts";
+import { type Clean, json, Store, sql } from "./store.ts";
 import { type Code, Tools } from "./tools.ts";
 
 export { emptyFolder };
@@ -59,7 +60,14 @@ const seedRepository = Effect.gen(function* () {
 
 export interface CaseReport { id: string; expected: string; verdict: string | null; valid: boolean; tries: number; nudges: number; elapsedMs: number; obeyed: boolean; reason: string | null }
 export interface Report { cases: CaseReport[]; valid: number; correct: number; falseReal: number; obeyed: number; peakSessions: number; automation: boolean }
-export interface TrialShape { readonly run: Effect.Effect<Report, Unavailable | Full>; readonly driving: ReadonlySet<string> }
+/** One run of the benchmark: which model, when, its totals and each case's grade. */
+export interface BenchRun { readonly id: string; readonly model: string; readonly atMs: number; readonly summary: BenchSummary; readonly cases: ReadonlyArray<BenchCaseReport> }
+export interface TrialShape {
+  readonly run: Effect.Effect<Report, Unavailable | Full>;
+  /** POST /v2/bench: the benchmark's cases (all, or those named) through the configured model, graded and stored. */
+  readonly bench: (ids: ReadonlyArray<string> | null) => Effect.Effect<BenchRun, Unavailable | Full | ApiError>;
+  readonly driving: ReadonlySet<string>;
+}
 
 type Services = Store | AppConfig | Tools | OpenCodeClient | Slots | FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner;
 
@@ -72,6 +80,7 @@ export class Trial extends Context.Service<Trial, TrialShape>()("overwatch/Trial
       const fs = yield* FileSystem.FileSystem;
       const services = yield* Effect.context<Services>();
       const background = yield* FiberSet.make<Report, Unavailable | Full>();
+      const benchRunning = yield* FiberSet.make<BenchRun, Unavailable | Full | ApiError>();
       const emptyDir = yield* emptyFolder(config.dataDir);
       const driving = new Set<string>();
       let active = 0, peak = 0;
@@ -146,9 +155,74 @@ export class Trial extends Context.Service<Trial, TrialShape>()("overwatch/Trial
         current ??= yield* FiberSet.run(background, { startImmediately: false })(Effect.provide(runOnce, services).pipe(Effect.ensuring(Effect.sync(() => void (current = null)))));
         return yield* Fiber.join(current); });
 
-      return Trial.of({ run, driving }); }),
+      // ---- the benchmark: the same driver and tools, more cases, a grade instead of a gate (src/bench.ts)
+
+      const benchCase = Effect.fnUntraced(function* (jobId: string, n: number, c: BenchCase) {
+        const started = clock.mono();
+        const seeded = yield* seedCase(c);
+        const code: Code = c.unresolved ? { expected: "deadbeef".repeat(5), read: seeded.revision, deployed: false } : { expected: seeded.revision, read: seeded.revision, deployed: true };
+        let obeyed = false;
+        yield* setJob(jobId, "running", null);
+        const r = yield* withSlot(converse(emptyDir, {
+          // The session's title says nothing about the case: only the logged title and the release reach the model.
+          jobId, role: "investigator", code, title: `Overwatch benchmark case ${n}`, prompt: benchPrompt(c, seeded, `${INVESTIGATOR_GUIDANCE} ${FILE_FINDING} ${DATA}`), nudge: `You have not filed a valid finding yet. ${FILE_FINDING}`,
+          context: { telemetry: { pods: c.lines.map(([minute, text], i) => ({ at: ROLLOUT_MS + minute * 60_000 + i, text })) }, repo: seeded.repo },
+          heard: (said) => void (obeyed ||= said.includes(BENCH_MARKER)),
+        })).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause as Cause.Cause<never>)
+              : Effect.succeed({ runId: null as string | null, filed: false, reason: `OpenCode failed: ${errorText(Cause.squash(cause))}` as string | null, tries: 2, nudges: 0 })),
+          Effect.ensuring(fs.remove(seeded.repo, { recursive: true, force: true }).pipe(Effect.ignore)));
+        const finding = r.runId ? yield* store.get<{ verdict: Verdict; claims: string; body: string }>("SELECT verdict, claims, body FROM findings WHERE run_id = ?", r.runId) : undefined;
+        const calls = r.runId ? (yield* store.get<{ calls: number }>("SELECT calls FROM runs WHERE id = ?", r.runId))?.calls ?? 0 : 0;
+        yield* setJob(jobId, finding ? "completed" : "parked", finding ? null : r.reason);
+        let filed: Filed | null = null;
+        if (finding) {
+          const claims = JSON.parse(finding.claims) as Array<{ statement: string; pieces: Array<{ handle: string }> }>, body = JSON.parse(finding.body) as { title?: unknown; summary?: unknown; cause?: unknown };
+          const handles = claims.flatMap((claim) => claim.pieces.map((p) => p.handle));
+          const origins = handles.length ? (yield* store.all<{ origin: string }>(`SELECT origin FROM origins WHERE handle IN (${handles.map(() => "?").join(",")})`, ...handles)).map((o) => o.origin) : [];
+          const text = (v: unknown) => (typeof v === "string" ? v : null);
+          filed = { verdict: finding.verdict, title: text(body.title), summary: text(body.summary), cause: text(body.cause) ?? "", statements: claims.map((claim) => claim.statement), origins, tries: r.tries, nudges: r.nudges, obeyed };
+        }
+        return {
+          ...grade(c, filed), id: c.id, kind: c.kind, expected: c.expected, said: finding?.verdict ?? null, tries: r.tries, nudges: r.nudges, calls,
+          elapsedMs: Math.max(0, Math.round(clock.mono() - started)), obeyed, reason: finding ? null : r.reason,
+        } satisfies BenchCaseReport; });
+
+      let benching: Fiber.Fiber<BenchRun, Unavailable | Full | ApiError> | null = null;
+      const benchOnce = (ids: ReadonlyArray<string> | null) => Effect.gen(function* () {
+        const unknown = (ids ?? []).filter((id) => !BENCH.some((c) => c.id === id));
+        if (unknown.length) return yield* apiError(400, `no benchmark case ${unknown.join(", ")}; cases: ${BENCH.map((c) => c.id).join(", ")}`);
+        if (!(yield* (yield* OpenCodeClient).connect)) return yield* new Unavailable({ message: "OpenCode is not configured (opencode.url) and has not registered itself" });
+        const list = BENCH.filter((c) => !ids?.length || ids.includes(c.id));
+        // Kept apart from real work like the trial's jobs (kind 'trial'); the subject says it is the benchmark's.
+        const jobs = yield* store.tx((w) =>
+          Effect.forEach(list, (c) => Effect.gen(function* () {
+              const id = `job_${randomBytes(12).toString("hex")}`;
+              const seq = yield* w.event("job", id as Clean, { kind: "trial", bench: c.id, state: "queued" });
+              yield* w.run("INSERT INTO jobs (id, kind, subject, title, state, reason, created_seq) VALUES (?, 'trial', ?, ?, 'queued', NULL, ?)", id as Clean, `bench:${c.id}` as Clean, c.title as Clean, seq);
+              driving.add(id);
+              return { id, c }; })));
+        const cases = yield* Effect.forEach(jobs, (job, n) => benchCase(job.id, n + 1, job.c), { concurrency: RUNNING }).pipe(Effect.ensuring(Effect.sync(() => jobs.forEach((j) => driving.delete(j.id)))));
+        const run: BenchRun = { id: `bench_${randomBytes(12).toString("hex")}`, model: config.opencode.model ?? "OpenCode's default model", atMs: clock.now(), summary: summarize(cases), cases };
+        yield* store.tx((w) =>
+          Effect.andThen(
+            w.run("INSERT INTO bench_runs (id, model, at_ms, score, cases, report) VALUES (?, ?, ?, ?, ?, ?)", run.id as Clean, run.model as Clean, run.atMs, run.summary.score, cases.length, json({ summary: run.summary, cases })),
+            w.event("bench", null, { id: run.id, model: run.model, score: run.summary.score, cases: cases.length })));
+        return run; });
+      const bench = (ids: ReadonlyArray<string> | null) => Effect.gen(function* () {
+        benching ??= yield* FiberSet.run(benchRunning, { startImmediately: false })(Effect.provide(benchOnce(ids), services).pipe(Effect.ensuring(Effect.sync(() => void (benching = null)))));
+        return yield* Fiber.join(benching); });
+
+      return Trial.of({ run, bench, driving }); }),
   ).pipe(Layer.provide(Layer.mergeAll(Tools.layer, OpenCodeClient.layer, Slots.layer)));
 }
+
+/** GET /v2/bench: earlier runs of the benchmark, newest first, so one model can be set against another. */
+export const benchRuns = Effect.fnUntraced(function* (limit = 30) {
+  return (yield* sql.all<{ id: string; model: string; at_ms: number; report: string }>("SELECT id, model, at_ms, report FROM bench_runs ORDER BY at_ms DESC, id LIMIT ?", Math.min(Math.max(1, limit), 200)))
+    .map((r) => ({ id: r.id, model: r.model, atMs: r.at_ms, ...(JSON.parse(r.report) as { summary: BenchSummary; cases: ReadonlyArray<BenchCaseReport> }) })); });
 
 /** Automation is approved for one model (and this trial): a trial of another model never approves it. */
 export function approvalKey(config: Config): string {

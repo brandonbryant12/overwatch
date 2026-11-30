@@ -238,12 +238,193 @@ export const Home = <M>(h: H<M>, props: BoardProps, handlers: BoardHandlers<M>) 
         el(h, "div", { class: "env-cards" }, ...environments.map((e) => EnvCard(h, snapshot, e, props))),
       )
     ),
+    SharedCauses(h, snapshot),
+    Improve(h, snapshot),
     el(h, "div", { class: "home-columns" }, WhatChanged(h, props, handlers), ComingUp(h, snapshot, now)),
   );
 };
 
+/** Causes that open problems share, each a line that opens its page: several problems read as one thing to fix. */
+const SharedCauses = <M>(h: H<M>, snapshot: Snapshot, app?: string) => {
+  const list = (snapshot.sharedCauses ?? []).filter((c) => c.open && (app === undefined || c.app === app));
+  if (!list.length) return null;
+  return el(
+    h,
+    "section",
+    { class: "home-block", attrs: { "data-shared-causes": "" } },
+    el(h, "header", { class: "block-head" }, el(h, "h2", {}, "Problems that share a cause")),
+    el(
+      h,
+      "ul",
+      { class: "cause-lines" },
+      ...list.map((c) => {
+        const open = c.members.filter((id) => snapshot.incidents.some((i) => i.id === id && i.active && i.way == null)).length;
+        return el(
+          h,
+          "li",
+          { attrs: { "data-cause": c.id }, on: [h.Key(c.id)] },
+          el(h, "a", { attrs: { href: hrefOf({ kind: "cause", id: c.id }) } }, c.title),
+          el(h, "p", { class: "muted" }, `${plural(c.members.length, "problem")}${app === undefined ? ` in ${c.app}` : ""}, ${open} still happening · ${m.CAUSE_KIND[c.kind] ?? "A shared cause"} · ${m.CAUSE_BY[c.origin] ?? ""}`),
+        );
+      }),
+    ),
+  );
+};
+
+/**
+ * What is worth improving: patterns across the last week's problems that no single problem shows, each a sentence
+ * with the problems behind it. Counts of stored facts; no cause is claimed here.
+ */
+const Improve = <M>(h: H<M>, snapshot: Snapshot) => {
+  const r = snapshot.review;
+  if (r == null) return null;
+  const link = (id: string) => {
+    const i = snapshot.incidents.find((x) => x.id === id);
+    return el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id, investigation: null }), ...(i ? { title: i.title } : {}) } }, i ? headlineOf(i) : id);
+  };
+  const links = (ids: ReadonlyArray<string>) => ids.slice(0, 4).flatMap((id, n) => [n > 0 ? ", " : "", link(id)]);
+  const lines = [
+    ...r.fixes.map((f) => el(h, "li", { class: "bad", on: [h.Key(`fix:${f.incident}:${f.number}`)] }, f.state === "did_not_hold" ? `Fix #${f.number} shipped and did not hold: ` : `Fix #${f.number} was merged more than a day ago and is still not running where the problem is: `, link(f.incident), ".")),
+    ...r.slower.map((s) => el(h, "li", { on: [h.Key(`slow:${s.incident}`)] }, link(s.incident), s.kind === "slower" && s.beforeP95 != null && s.afterP95 != null ? ` (p95 ${Math.round(s.beforeP95)} ms before, ${Math.round(s.afterP95)} ms after) is still open.` : " is still open.")),
+    ...r.recurring.map((x) => el(h, "li", { on: [h.Key(`again:${x.id}`)] }, link(x.id), ` keeps coming back: ${x.returns >= 2 ? `it returned ${x.returns} times` : `it was seen on ${x.days} days`} this week.`)),
+    ...r.files.map((f) => el(h, "li", { on: [h.Key(`file:${f.app}:${f.path}`)] }, el(h, "code", {}, f.path), ` was changed by the commits that ${plural(f.problems.length, "problem")} point at: `, ...links(f.problems), ".")),
+    ...r.releases.filter((x) => x.problems.length >= 2).map((x) => el(h, "li", { on: [h.Key(`release:${x.seq}`)] }, "Release ", el(h, "code", {}, x.revision.slice(0, 7)), ` to ${x.environment} was followed by ${plural(x.problems.length, "problem")}: `, ...links(x.problems), ".")),
+  ];
+  if (!lines.length) return null;
+  return el(
+    h,
+    "section",
+    { class: "home-block", attrs: { "data-improve": "" } },
+    el(h, "header", { class: "block-head" }, el(h, "h2", {}, "Worth improving"), el(h, "p", { class: "muted" }, "Patterns across the last week, counted from what is stored.")),
+    el(h, "ul", { class: "improve-lines" }, ...lines),
+  );
+};
+
+const VERDICT_WORDS: Record<string, string> = { real: "judged real", not_real: "judged not real", unsure: "not settled" };
+const dayOf = (ms: number | null | undefined) => (ms == null ? "" : new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" }));
+
+/** What is kept from earlier work on an app: notes (lessons, outcomes of fixes) and its past investigations. */
+const Learned = <M>(h: H<M>, snapshot: Snapshot, app: string, onForget?: (seq: number) => M) => {
+  const notes = (snapshot.knowledge?.notes ?? []).filter((n) => n.app === app).slice(0, 12);
+  const cases = (snapshot.knowledge?.cases ?? []).filter((c) => c.app === app).slice(0, 10);
+  if (!notes.length && !cases.length) return null;
+  return el(
+    h,
+    "section",
+    { class: "home-block", attrs: { "data-knowledge": "" } },
+    el(h, "header", { class: "block-head" }, el(h, "h2", {}, "What Overwatch knows from before"), el(h, "p", { class: "muted" }, "The next investigation of this app reads these.")),
+    el(
+      h,
+      "div",
+      { class: "home-columns" },
+      el(
+        h,
+        "div",
+        {},
+        el(h, "h3", { class: "sub-title" }, "Kept notes"),
+        notes.length
+          ? el(
+            h,
+            "ul",
+            { class: "notes" },
+            ...notes.map((n) => {
+              const about = n.incident != null ? snapshot.incidents.find((i) => i.id === n.incident) : undefined;
+              return el(
+                h,
+                "li",
+                { on: [h.Key(String(n.seq))] },
+                el(h, "p", {}, n.text),
+                el(
+                  h,
+                  "p",
+                  { class: "muted" },
+                  `${m.NOTE_WHO[n.origin] ?? n.origin}, ${dayOf(n.atMs)}`,
+                  about && el(h, "span", {}, " · about ", el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id: about.id, investigation: null }) } }, headlineOf(about))),
+                  onForget && el(h, "span", {}, " · ", el(h, "button", { class: "link", attrs: { type: "button" }, on: [h.OnClick(onForget(n.seq))] }, "Forget")),
+                ),
+              );
+            }),
+          )
+          : el(h, "p", { class: "quiet-note" }, "Nothing kept yet. Agents leave a lesson when an investigation teaches one; you can leave your own on any problem."),
+      ),
+      el(
+        h,
+        "div",
+        {},
+        el(h, "h3", { class: "sub-title" }, "Past investigations"),
+        cases.length
+          ? el(
+            h,
+            "ul",
+            { class: "case-lines" },
+            ...cases.map((c) =>
+              el(
+                h,
+                "li",
+                { on: [h.Key(c.jobId)] },
+                el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id: c.incident, investigation: c.jobId }) } }, c.headline ?? c.title),
+                el(h, "p", { class: "muted" }, `${[dayOf(c.atMs), c.environment, VERDICT_WORDS[c.verdict] ?? c.verdict].filter(Boolean).join(" · ")}${c.cause ? `: ${c.cause}` : ""}`),
+              )
+            ),
+          )
+          : el(h, "p", { class: "quiet-note" }, "Nothing has been investigated yet."),
+      ),
+    ),
+  );
+};
+
 /** One app: its environments side by side, then how they differ: releases, problems seen in one place, blind spots. */
-export const AppPage = <M>(h: H<M>, app: string, props: BoardProps) => {
+type Deploy = Snapshot["deploys"][number];
+
+/** What a release contained, in a sentence: its commits and their pull requests, or why that is not known. */
+export function releaseContents(d: Deploy): string {
+  const r = d.release;
+  if (r == null || r.state === "waiting") return "Its commits have not been read yet.";
+  if (r.state === "unreadable") return "Its commits could not be read from the checkout.";
+  const from = r.pulls.length ? `, from ${plural(r.pulls.length, "pull request")} ${r.pulls.map((n) => `#${n}`).join(", ")}` : "";
+  if (r.kind === "rollback") return `A rollback that took out ${plural(r.commits, "commit")}${from}.`;
+  return `${plural(r.commits, "commit")}${from}.`;
+}
+
+/** An app's recent releases, newest first: what each contained and which problems were first seen after it. */
+const Releases = <M>(h: H<M>, snapshot: Snapshot, app: string, now: number) => {
+  const list = [...snapshot.deploys].reverse().filter((d) => d.app === app && d.previous != null).slice(0, 8);
+  if (!list.length) return null;
+  return el(
+    h,
+    "section",
+    { class: "home-block", attrs: { "data-releases": "" } },
+    el(h, "header", { class: "block-head" }, el(h, "h2", {}, "Recent releases")),
+    el(
+      h,
+      "ol",
+      { class: "releases" },
+      ...list.map((d) => {
+        const after = snapshot.incidents.filter((i) => i.since?.seq === d.seq).sort((a, b) => a.firstMs - b.firstMs);
+        return el(
+          h,
+          "li",
+          { class: ["release-line", after.some((i) => i.active && i.way == null) && "has-problems"], attrs: { "data-release": d.revision }, on: [h.Key(String(d.seq))] },
+          el(
+            h,
+            "p",
+            { class: "release-head" },
+            el(h, "a", { attrs: { href: hrefOf({ kind: "env", app, env: d.environment }) } }, d.environment),
+            " got ",
+            el(h, "code", {}, d.revision.slice(0, 7)),
+            d.atMs != null && el(h, "span", { class: "muted", attrs: { title: new Date(d.atMs).toLocaleString() } }, ` ${m.ago(d.atMs, now)}`),
+          ),
+          el(h, "p", { class: "muted" }, releaseContents(d)),
+          after.length > 0
+            ? el(h, "div", {}, el(h, "p", { class: "release-after" }, `${plural(after.length, "problem")} first seen after it:`), el(h, "ul", { class: "problem-lines" }, ...after.slice(0, 5).map((i) => ProblemLine(h, i, now))))
+            : el(h, "p", { class: "quiet-note" }, "No new problem was first seen after it."),
+        );
+      }),
+    ),
+  );
+};
+
+export const AppPage = <M>(h: H<M>, app: string, props: BoardProps, onForget?: (seq: number) => M) => {
   const { snapshot } = props;
   const now = props.serverNow ?? snapshot.atMs;
   const envs = snapshot.environments.filter((e) => e.app === app);
@@ -271,6 +452,8 @@ export const AppPage = <M>(h: H<M>, app: string, props: BoardProps) => {
       el(h, "p", { class: "standfirst" }, health(worst) === "quiet" ? "Every environment is healthy." : `${worst.environment}: ${m.healthLine(health(worst), open.filter((i) => i.environment === worst.environment && i.severity === "error").length).toLowerCase()}.`),
     ),
     el(h, "div", { class: ["env-cards", "wide"] }, ...envs.map((e) => EnvCard(h, snapshot, e, props, true))),
+    SharedCauses(h, snapshot, app),
+    Releases(h, snapshot, app, now),
     el(
       h,
       "section",
@@ -316,5 +499,6 @@ export const AppPage = <M>(h: H<M>, app: string, props: BoardProps) => {
         ),
       ),
     ),
+    Learned(h, snapshot, app, onForget),
   );
 };

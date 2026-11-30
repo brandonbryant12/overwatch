@@ -32,8 +32,13 @@ export const Incident = Schema.Struct({
   environment: Schema.String,
   active: Schema.Boolean,
   group: Maybe(Schema.String),
-  /** The owner raised it: it stays in Needs you until it is put away or lowered. */
+  /** Raised into Needs you until it is put away or lowered: by the owner, or by Overwatch with `raisedWhy`. */
   raised: Maybe(Schema.Boolean),
+  raisedWhy: Maybe(Schema.String),
+  /** The release it was first seen after, and the pull request of the commit the evidence points at most. */
+  since: Maybe(Schema.Struct({ seq: Schema.Number, revision: Schema.String, afterMs: Maybe(Schema.Number), pull: Maybe(Schema.Number) })),
+  /** The latest pull request made for it, and how far that has got. */
+  pull: Maybe(Schema.Struct({ number: Schema.Number, state: Schema.String, shipped: Schema.Boolean, outcome: Maybe(Schema.String) })),
   decidedSeq: Maybe(Schema.Number),
   way: Maybe(Way),
   returned: Maybe(Schema.Struct({
@@ -160,6 +165,47 @@ export const SnapshotFix = Schema.Struct({
 });
 export type SnapshotFix = typeof SnapshotFix.Type;
 
+/** A cause several problems share: made by Overwatch from stored facts, or named by an agent, a session or the owner. */
+export const SharedCause = Schema.Struct({
+  id: Schema.String,
+  app: Schema.String,
+  title: Schema.String,
+  summary: Schema.String,
+  origin: Schema.String,
+  kind: Schema.String,
+  members: Schema.Array(Schema.String),
+  open: Schema.Boolean,
+  turns: Maybe(Schema.Array(Schema.Struct({ text: Schema.String, state: Schema.String, answer: Maybe(Schema.String), reason: Maybe(Schema.String), reads: Maybe(Schema.Number) }))),
+});
+export type SharedCause = typeof SharedCause.Type;
+
+/** One thing kept from before: the owner's context on a problem, a lesson, or an outcome Overwatch observed. */
+export const Note = Schema.Struct({
+  seq: Schema.Number,
+  app: Schema.String,
+  incident: Maybe(Schema.String),
+  origin: Schema.String,
+  kind: Schema.String,
+  text: Schema.String,
+  atMs: Schema.Number,
+});
+export type Note = typeof Note.Type;
+
+/** A finished investigation, in a few fields. */
+export const Case = Schema.Struct({
+  jobId: Schema.String,
+  incident: Schema.String,
+  app: Schema.String,
+  environment: Schema.String,
+  title: Schema.String,
+  headline: Maybe(Schema.String),
+  verdict: Schema.String,
+  observed: Maybe(Schema.Boolean),
+  cause: Maybe(Schema.String),
+  atMs: Maybe(Schema.Number),
+});
+export type Case = typeof Case.Type;
+
 export const Snapshot = Schema.Struct({
   seq: Schema.Number,
   atMs: Schema.Number,
@@ -177,7 +223,21 @@ export const Snapshot = Schema.Struct({
     missed: Maybe(Schema.Number),
   })),
   metrics: Schema.Array(Schema.Struct({ source: Schema.String, name: Schema.String, value: Schema.Number, breach: Schema.Boolean })),
-  deploys: Schema.Array(Schema.Struct({ app: Schema.String, environment: Schema.String, revision: Schema.String, previous: Maybe(Schema.String), seq: Schema.Number, atMs: Maybe(Schema.Number) })),
+  /** Patterns across the last week's problems: what keeps coming back, files behind several problems, and so on. */
+  review: Maybe(Schema.Struct({
+    recurring: Schema.Array(Schema.Struct({ id: Schema.String, returns: Schema.Number, days: Schema.Number })),
+    files: Schema.Array(Schema.Struct({ app: Schema.String, path: Schema.String, problems: Schema.Array(Schema.String) })),
+    releases: Schema.Array(Schema.Struct({ seq: Schema.Number, app: Schema.String, environment: Schema.String, revision: Schema.String, problems: Schema.Array(Schema.String) })),
+    fixes: Schema.Array(Schema.Struct({ incident: Schema.String, url: Schema.String, number: Schema.Number, state: Schema.String })),
+    slower: Schema.Array(Schema.Struct({ incident: Schema.String, resource: Schema.String, kind: Schema.String, beforeP95: Maybe(Schema.Number), afterP95: Maybe(Schema.Number), revision: Schema.String })),
+  })),
+  sharedCauses: Maybe(Schema.Array(SharedCause)),
+  knowledge: Maybe(Schema.Struct({ notes: Schema.Array(Note), cases: Schema.Array(Case) })),
+  deploys: Schema.Array(Schema.Struct({
+    app: Schema.String, environment: Schema.String, revision: Schema.String, previous: Maybe(Schema.String), seq: Schema.Number, atMs: Maybe(Schema.Number),
+    /** What the rollout contained, once the checkout has been read: how many commits, their pull requests, and how many problems started after it. */
+    release: Maybe(Schema.Struct({ state: Schema.String, kind: Maybe(Schema.String), commits: Schema.Number, pulls: Schema.Array(Schema.Number), started: Schema.Number })),
+  })),
   outlook: Maybe(Outlook),
   causes: Schema.Array(Schema.Struct({ kind: Schema.String, sources: Schema.Array(Schema.String), fix: Maybe(Schema.String) })),
   jobs: Maybe(Schema.Array(Job)),
@@ -274,6 +334,65 @@ export const HistoryEvent = Schema.Struct({
 });
 export type HistoryEvent = typeof HistoryEvent.Type;
 
+/** A pull request as the host last described it. `unknown` until the host has answered. */
+export const Pull = Schema.Struct({
+  url: Schema.String,
+  number: Schema.Number,
+  title: Maybe(Schema.String),
+  state: Schema.String,
+  author: Maybe(Schema.String),
+  mergedMs: Maybe(Schema.Number),
+});
+export type Pull = typeof Pull.Type;
+
+/** A commit of a release. `why` says why it is a suspect for the problem being read; empty when it is not. */
+export const ReleaseCommit = Schema.Struct({
+  sha: Schema.String,
+  subject: Schema.String,
+  author: Maybe(Schema.String),
+  committedAt: Schema.Number,
+  files: Maybe(Schema.Number),
+  paths: Schema.Array(Schema.String),
+  flags: Maybe(Schema.Array(Schema.String)),
+  pull: Maybe(Pull),
+  why: Schema.Array(Schema.String),
+});
+export type ReleaseCommit = typeof ReleaseCommit.Type;
+
+/** The release a problem was first seen after. */
+export const Started = Schema.Struct({
+  onsetMs: Schema.Number,
+  afterMs: Maybe(Schema.Number),
+  /** Whether that release is still the one running there. */
+  current: Schema.Boolean,
+  release: Schema.Struct({
+    seq: Schema.Number,
+    environment: Schema.String,
+    revision: Schema.String,
+    previous: Maybe(Schema.String),
+    atMs: Maybe(Schema.Number),
+    exact: Schema.Boolean,
+    state: Schema.String,
+    kind: Maybe(Schema.String),
+    total: Schema.Number,
+    reason: Maybe(Schema.String),
+    commits: Schema.Array(ReleaseCommit),
+    /** Whether Datadog's latency before and after it was compared, and the endpoints that got worse. */
+    compared: Maybe(Schema.Struct({ state: Schema.String, reason: Maybe(Schema.String) })),
+    worse: Maybe(Schema.Array(Schema.Struct({ resource: Schema.String, kind: Schema.String, incident: Schema.String, beforeP95: Maybe(Schema.Number), afterP95: Maybe(Schema.Number) }))),
+  }),
+});
+export type Started = typeof Started.Type;
+
+/** A pull request made for a problem, and how far it has got: merged, running in the environment, and whether the problem stopped. */
+export const LinkedPull = Schema.Struct({
+  ...Pull.fields,
+  origin: Schema.String,
+  shipped: Maybe(Schema.Struct({ revision: Schema.String, environment: Schema.String, atMs: Maybe(Schema.Number) })),
+  outcome: Maybe(Schema.String),
+});
+export type LinkedPull = typeof LinkedPull.Type;
+
 /** GET /v2/items/:id */
 export const ItemDetail = Schema.Struct({
   incident: Incident,
@@ -294,6 +413,11 @@ export const ItemDetail = Schema.Struct({
   corrections: Schema.Array(Schema.Struct({ date: Schema.String, text: Schema.String })),
   fixable: Schema.Boolean,
   fixes: Schema.Array(Fix),
+  started: Maybe(Started),
+  pulls: Maybe(Schema.Array(LinkedPull)),
+  /** Other problems near this one, each with why, and what the owner told the agents about it. */
+  related: Maybe(Schema.Array(Schema.Struct({ id: Schema.String, why: Schema.String }))),
+  notes: Maybe(Schema.Array(Note)),
   comparison: Maybe(Comparison),
   lens: Maybe(LensSpec),
   lenses: Maybe(Schema.Array(LensSpec)),

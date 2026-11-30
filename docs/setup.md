@@ -83,20 +83,41 @@ Overwatch has no plugin. OpenCode loads it from its own configuration (`~/.confi
       { "action": "ow_ow_code_read", "resource": "*", "effect": "allow" },
       { "action": "ow_ow_code_search", "resource": "*", "effect": "allow" },
       { "action": "ow_ow_history", "resource": "*", "effect": "allow" },
-      { "action": "ow_ow_finding", "resource": "*", "effect": "allow" } ] },
+      { "action": "ow_ow_finding", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_release", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_diff", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_repo", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_datadog", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_kube", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_cases", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_related", "resource": "*", "effect": "allow" } ] },
     "ow-challenger": { "mode": "primary", "permissions": [
       { "action": "*", "resource": "*", "effect": "deny" },
       { "action": "ow_ow_telemetry", "resource": "*", "effect": "allow" },
       { "action": "ow_ow_code_read", "resource": "*", "effect": "allow" },
       { "action": "ow_ow_code_search", "resource": "*", "effect": "allow" },
       { "action": "ow_ow_history", "resource": "*", "effect": "allow" },
-      { "action": "ow_ow_challenge", "resource": "*", "effect": "allow" } ] },
+      { "action": "ow_ow_challenge", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_release", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_diff", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_repo", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_datadog", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_kube", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_cases", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_related", "resource": "*", "effect": "allow" } ] },
     "ow-responder": { "mode": "primary", "permissions": [
       { "action": "*", "resource": "*", "effect": "deny" },
       { "action": "ow_ow_telemetry", "resource": "*", "effect": "allow" },
       { "action": "ow_ow_code_read", "resource": "*", "effect": "allow" },
       { "action": "ow_ow_code_search", "resource": "*", "effect": "allow" },
-      { "action": "ow_ow_history", "resource": "*", "effect": "allow" } ] },
+      { "action": "ow_ow_history", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_release", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_diff", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_repo", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_datadog", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_kube", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_cases", "resource": "*", "effect": "allow" },
+      { "action": "ow_ow_related", "resource": "*", "effect": "allow" } ] },
     "ow-fixer": { "mode": "primary", "permissions": [
       { "action": "*", "resource": "*", "effect": "deny" },
       { "action": "ow_ow_telemetry", "resource": "*", "effect": "allow" },
@@ -113,9 +134,16 @@ finding, the challenger files a challenge, the responder only reads to answer a 
 app that opts in to fixes, step 6) selects one change. Overwatch also binds the
 role on its side, so a responder that somehow had `ow_finding` allowed would still be refused.
 
-**Your own sessions.** Any ordinary OpenCode session (your default agent, not the three above) can use the owner
-tools `ow_inbox`, `ow_get`, `ow_search` and `ow_act` (allow `ow_ow_inbox`, `ow_ow_get`, `ow_ow_search`, `ow_ow_act` in
-its permissions if they ask). The skill teaches the session to read before speaking and to confirm with you before
+**Exploring tools.** The seven tools after each role's own (`ow_release`, `ow_diff`, `ow_repo`, `ow_datadog`,
+`ow_kube`, `ow_cases`, `ow_related`) let a reading, the challenger and the responder follow a lead beyond the evidence
+they were handed: the release and its diff, another commit or branch, the cluster, Datadog, earlier cases, related
+problems. All read; none changes anything. An agent set up before they existed still works without them, and
+`doctor` then names the ones to add. The fixer never gets them.
+
+**Your own sessions.** Any ordinary OpenCode session (your default agent, not the four above) can use the owner
+tools `ow_inbox`, `ow_get`, `ow_search` and `ow_act`, and `ow_repo`, `ow_datadog`, `ow_kube`, `ow_cases`, `ow_related`,
+`ow_note` and `ow_group` (allow them, with the `ow_ow_` prefix, in its permissions if they ask). There `ow_repo` also
+says where each app's checkout is and makes a worktree of a commit or of someone's branch to open. The skill teaches the session to read before speaking and to confirm with you before
 any way out. Overwatch asks OpenCode whether the calling session exists and refuses every session it runs itself.
 From the page, `o` opens such a session with the focused problem already named in it.
 
@@ -123,7 +151,8 @@ From the page, `o` opens such a session with the focused problem already named i
 it, notices are parked with that repair and the page works as before. OpenCode names an MCP tool after its server, so the tool
 `ow_telemetry` on server `ow` is the permission action `ow_ow_telemetry`. OpenCode puts its own default rules before
 yours and the last matching rule wins: `doctor` evaluates the rules the same way and accepts the agent only when
-each of the five tools is allowed and other tools (bash, edit, read, web fetch, any other `ow_` tool) are denied.
+each of its required tools is allowed and other tools (bash, edit, read, web fetch, an `ow_` tool that is not its
+own) are denied; the exploring tools are optional, and `doctor` says which of them a role lacks.
 
 OpenCode 2.4.1 always asks for a password (Basic `opencode:<password>`). Run as a service, it registers its address
 and password in `~/.local/state/opencode/service.json`, and Overwatch reads them from there when `opencode.url` is

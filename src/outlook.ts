@@ -7,9 +7,8 @@
 import { Effect, Schema } from "effect";
 import { AppConfig, type Source } from "./config.ts";
 import { clock } from "./clock.ts";
-import { run as exec } from "./exec.ts";
 import { afterChange, announce, groupNow } from "./inbox.ts";
-import { clean } from "./redact.ts";
+import { log } from "./repo.ts";
 import { json, Store, type Clean, type Writer, sql } from "./store.ts";
 import { sha, type ProviderTime } from "./parse.ts";
 
@@ -232,28 +231,10 @@ export const watchCommits = Effect.gen(function* () {
   const store = yield* Store, config = yield* AppConfig;
   for (const [app, a] of Object.entries(config.apps)) {
     if (!a.commitWatch) continue;
-    const limit = a.commitWatch.limit ?? 15, ref = a.commitWatch.branch;
-    const args = ["-C", a.checkout, "log", "-n", String(limit), "--format=%x1e%H%x1f%P%x1f%ct%x1f%s", "--numstat", ...(ref ? [ref] : [])];
-    const r = yield* exec("git", args, { timeoutMs: 10_000 });
-    if (r.code !== 0 || !r.stdout.trim()) continue;
+    const listed = yield* log(a.checkout, ["-n", String(a.commitWatch.limit ?? 15), ...(a.commitWatch.branch ? [a.commitWatch.branch] : [])]);
+    if (!listed?.length) continue;
     const known = new Set((yield* store.all<{ sha: string }>("SELECT sha FROM commits WHERE app = ?", app)).map((x) => x.sha));
-    const fresh: Array<{ sha: string; parent: string | null; committedAt: number; subject: string; files: number; insertions: number; deletions: number; flags: string[]; paths: string[] }> = [];
-    for (const chunk of r.stdout.split("\x1e").filter(Boolean)) {
-      const [head, ...statLines] = chunk.trim().split("\n");
-      const [hash, parents = "", sec = "0", subject = ""] = (head ?? "").split("\x1f");
-      if (!hash || known.has(hash)) continue;
-      let insertions = 0, deletions = 0;
-      const paths: string[] = [];
-      for (const l of statLines) {
-        const [ins, del, p] = l.split("\t");
-        if (!p) continue;
-        if (ins && /^\d+$/.test(ins)) insertions += Number(ins);
-        if (del && /^\d+$/.test(del)) deletions += Number(del);
-        if (paths.length < 30) paths.push(clean(p, 200));
-      }
-      const flags = commitRiskFlags(paths, subject, insertions, deletions, a.commitWatch?.paths);
-      fresh.push({ sha: hash, parent: parents.split(" ")[0] || null, committedAt: Number(sec) * 1000, subject: clean(subject, 240), files: statLines.filter((l) => l.includes("\t")).length, insertions, deletions, flags, paths });
-    }
+    const fresh = listed.filter((c) => !known.has(c.sha)).map((c) => ({ ...c, flags: commitRiskFlags(c.paths, c.subject, c.insertions, c.deletions, a.commitWatch?.paths) }));
     if (!fresh.length) continue;
     yield* store.tx((w) => Effect.gen(function* () {
       for (const c of fresh.reverse()) {

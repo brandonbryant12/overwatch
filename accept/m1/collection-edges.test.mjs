@@ -228,11 +228,13 @@ test("inside a second Kubernetes catch-up transaction, SIGKILL exposes only comp
   }
   const base = await scenario()
   await base.control("trace", { killAfter: null })
-  const { writes } = await base.poll()
-  assert.ok(writes > 3)
+  // `collected` is the pass's write count when collection ended: after it the pass also places new problems
+  // against releases (src/releases.ts), so the cut is taken inside collection, not at the end of the pass.
+  const { collected } = await base.poll()
+  assert.ok(collected > 3)
   await base.stop()
   const x = await scenario()
-  await x.control("trace", { killAfter: writes - 1 })
+  await x.control("trace", { killAfter: collected - 1 })
   await assert.rejects(x.poll(), /exited/)
   const prefix = await x.json("status")
   assert.deepEqual([prefix.sources[0].checkpointMs, total(prefix, "first"), total(prefix, "second")],

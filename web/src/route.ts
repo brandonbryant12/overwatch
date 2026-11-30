@@ -9,6 +9,7 @@
  *   #/sources/shop%2Fproduction%2Fpods        one source
  *   #/problems/inc_1                          one problem
  *   #/problems/inc_1/investigations/job_2     one investigation of that problem
+ *   #/causes/cause_3                          a cause several problems share
  *
  * Pure: no view layer, no browser.
  */
@@ -18,7 +19,8 @@ export type Route =
   | { readonly kind: "app"; readonly app: string }
   | { readonly kind: "env"; readonly app: string; readonly env: string }
   | { readonly kind: "source"; readonly id: string }
-  | { readonly kind: "problem"; readonly id: string; readonly investigation: string | null };
+  | { readonly kind: "problem"; readonly id: string; readonly investigation: string | null }
+  | { readonly kind: "cause"; readonly id: string };
 
 const HOME: Route = { kind: "home" };
 
@@ -41,6 +43,7 @@ export function parseRoute(hash: string | null | undefined): Route {
   if (head === "apps" && a && !b) return { kind: "app", app: a };
   if (head === "apps" && a && b && !c) return { kind: "env", app: a, env: b };
   if (head === "sources" && a && !b) return { kind: "source", id: a };
+  if (head === "causes" && a && !b) return { kind: "cause", id: a };
   if (head === "problems" && a && !b) return { kind: "problem", id: a, investigation: null };
   if (head === "problems" && a && b === "investigations" && c && !d) return { kind: "problem", id: a, investigation: c };
   return HOME;
@@ -54,6 +57,7 @@ export function routeHash(route: Route): string {
     case "app": return `#/apps/${e(route.app)}`;
     case "env": return `#/apps/${e(route.app)}/${e(route.env)}`;
     case "source": return `#/sources/${e(route.id)}`;
+    case "cause": return `#/causes/${e(route.id)}`;
     case "problem": return route.investigation ? `#/problems/${e(route.id)}/investigations/${e(route.investigation)}` : `#/problems/${e(route.id)}`;
   }
 }
@@ -66,6 +70,7 @@ export function routeOf(focus: string | null, app: string | null, investigation:
     return slash > 0 ? { kind: "env", app: rest.slice(0, slash), env: rest.slice(slash + 1) } : HOME;
   }
   if (focus.startsWith("src:")) return { kind: "source", id: focus.slice(4) };
+  if (focus.startsWith("cause:")) return { kind: "cause", id: focus.slice(6) };
   return { kind: "problem", id: focus, investigation };
 }
 
@@ -76,6 +81,7 @@ export function stateOf(route: Route): { readonly focus: string | null; readonly
     case "app": return { focus: null, app: route.app, investigation: null };
     case "env": return { focus: `env:${route.app}/${route.env}`, app: null, investigation: null };
     case "source": return { focus: `src:${route.id}`, app: null, investigation: null };
+    case "cause": return { focus: `cause:${route.id}`, app: null, investigation: null };
     case "problem": return { focus: route.id, app: null, investigation: route.investigation };
   }
 }

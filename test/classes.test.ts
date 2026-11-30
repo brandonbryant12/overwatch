@@ -205,6 +205,15 @@ test("class: a restored copy that breaks any declared reference is refused whole
                 "INSERT INTO work (id, job_id, kind, slot, priority, state, seq) VALUES ('w_x', 'job_x', 'reading', 1, 1, 'done', 1)",
                 "INSERT INTO corrections (seq, app, subject, job_id, text, date) VALUES (1, 'shop', 'inc_1', 'job_x', 'note', '2026-11-01')",
                 "INSERT INTO lenses (incident, spec, seq) VALUES ('inc_1', '{}', 1)",
+                "INSERT INTO deploys (seq, app, environment, revision, previous) VALUES (1, 'shop', 'prod', 'b', 'a')",
+                "INSERT INTO releases (seq, state, checked_ms) VALUES (1, 'loaded', 0)",
+                "INSERT INTO release_commits (seq, position, sha, subject, committed_at) VALUES (1, 0, 'b', 'a change', 0)",
+                "INSERT INTO pulls (url, app, number) VALUES ('https://host.test/acme/shop/pull/1', 'shop', 1)",
+                "INSERT INTO links (incident, url, origin, seq) VALUES ('inc_1', 'https://host.test/acme/shop/pull/1', 'session', 1)",
+                "INSERT INTO starts (incident, onset_ms) VALUES ('inc_1', 0)",
+                "INSERT INTO causes (id, app, title, origin, kind, seq) VALUES ('cause_x', 'shop', 'a cause', 'owner', 'root_cause', 1)",
+                "INSERT INTO cause_members (cause, incident, seq) VALUES ('cause_x', 'inc_1', 1)",
+                "INSERT INTO release_latency (seq, resource, kind, incident, before_count, after_count) VALUES (1, 'POST /orders', 'slower', 'inc_1', 20, 20)",
               ])
                 yield* w.run(statement);
             }),

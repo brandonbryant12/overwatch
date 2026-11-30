@@ -15,7 +15,12 @@ export const LIMITS = {
   catchUpMs: 14 * 86_400_000, sliceMs: 6 * 3_600_000, retryAfterMaxS: 30, retryAfterTimes: 2, probeMs: 300_000,
   wakeDelayMs: 5_000, freshIntervals: 3, freeFloorBytes: 256 * 1024 ** 2, databaseBudgetBytes: 1024 ** 3,
   reclaimBytes: 16 * 1024 ** 2, quietIntervals: 3, linesPerProblem: 200, pieceBytes: 16_384, piecesPerSession: 400,
-  toolCallsPerRun: 8, runActiveMs: 300_000, concurrentJobs: 2,
+  toolCallsPerRun: 16, runActiveMs: 300_000, concurrentJobs: 2,
+  // Releases and pull requests (src/releases.ts).
+  releaseCommits: 100, hostLookupsPerRelease: 20, releaseRetryMs: 600_000, releaseGiveUpMs: 86_400_000,
+  pullsPerPass: 5, pullEveryMs: 600_000, heldAfterMs: 86_400_000,
+  // Before and after a release (src/latency.ts): the hour before against the half hour after, past the first five minutes.
+  latencyBeforeMs: 3_600_000, latencyAfterMs: 1_800_000, latencySettleMs: 300_000, latencyMinSpans: 20, latencyProblemsPerRelease: 5,
 } as const;
 
 export const READINGS = { kubernetes: ["logs", "events", "workloads", "usage"], datadog: ["logs", "monitors", "metrics"] } as const;
@@ -47,8 +52,10 @@ export interface DbTarget { readonly id: string; readonly app: string; readonly 
 export interface Watcher { readonly app: string; readonly environment: string; readonly everyMs: number; readonly sources: ReadonlyArray<Source> }
 export interface Config {
   readonly file: string; readonly dataDir: string; readonly port: number; readonly mcpToken: string | null;
-  readonly opencode: { readonly url: string | null; readonly model: string | null; readonly password: string | null; readonly concurrency: number; readonly toolCalls: number; readonly genUi: boolean };
+  readonly opencode: { readonly url: string | null; readonly model: string | null; readonly password: string | null; readonly concurrency: number; readonly toolCalls: number; /** How long one agent session may run, in milliseconds. */ readonly runMs: number; readonly genUi: boolean };
   readonly readings: 1 | 2 | 3 | 5; readonly redactPatterns: ReadonlyArray<string>;
+  /** Whether Overwatch reads the Git host through `gh`: the pull requests of a release, and where a linked one stands. */
+  readonly github: boolean;
   readonly apps: Readonly<Record<string, { readonly checkout: string; readonly words: Words; readonly fixes?: Fixes; readonly promotion?: { readonly staging: string; readonly production: string }; readonly commitWatch?: CommitWatch; readonly policy?: PolicyOverride }>>;
   readonly envPolicies: Readonly<Record<string, PolicyOverride>>; readonly databases: ReadonlyArray<DbTarget>;
   readonly watchers: ReadonlyArray<Watcher>; readonly sources: ReadonlyArray<Source>;
@@ -149,9 +156,11 @@ export const ConfigFile = Schema.Struct({
     url: Schema.optionalKey(Schema.String.pipe(Schema.check(Schema.isPattern(/^https?:\/\//, { message: "must be an http(s) URL" })))),
     model: Schema.optionalKey(Text), password: Schema.optionalKey(SecretRef),
     concurrency: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 6 })), Schema.annotate({ message: "must be 1 to 6" }))),
-    toolCalls: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 8, maximum: 24 })), Schema.annotate({ message: "must be 8 to 24" }))),
+    toolCalls: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 8, maximum: 60 })), Schema.annotate({ message: "must be 8 to 60" }))),
+    minutes: Schema.optionalKey(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 5, maximum: 30 })), Schema.annotate({ message: "must be 5 to 30" }))),
     genUi: Schema.optionalKey(Schema.Boolean), })),
   readings: Schema.optionalKey(Schema.Literals([1, 2, 3, 5]).annotate({ message: "must be 1, 2, 3 or 5" })),
+  github: Schema.optionalKey(Schema.Boolean),
   apps: Schema.Record(Schema.String, AppConfigFile),
   watchers: Schema.Array(WatcherConfig).annotate({ message: "must be a list" }), });
 export type ConfigFile = typeof ConfigFile.Type;
@@ -253,8 +262,8 @@ export function parseConfig(raw: unknown, file: string): Config {
     opencode: {
       url: root.opencode?.url !== undefined ? root.opencode.url.replace(/\/+$/, "") : null,
       model: root.opencode?.model ?? null, password: root.opencode?.password ?? null,
-      concurrency: root.opencode?.concurrency ?? LIMITS.concurrentJobs, toolCalls: root.opencode?.toolCalls ?? LIMITS.toolCallsPerRun, genUi: root.opencode?.genUi ?? false, },
-    readings: root.readings ?? 3, apps, envPolicies, databases, watchers, sources: watchers.flatMap((w) => w.sources), };
+      concurrency: root.opencode?.concurrency ?? LIMITS.concurrentJobs, toolCalls: root.opencode?.toolCalls ?? LIMITS.toolCallsPerRun, runMs: root.opencode?.minutes !== undefined ? root.opencode.minutes * 60_000 : LIMITS.runActiveMs, genUi: root.opencode?.genUi ?? false, },
+    readings: root.readings ?? 3, github: root.github ?? true, apps, envPolicies, databases, watchers, sources: watchers.flatMap((w) => w.sources), };
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => Predicate.isObject(v) && !Array.isArray(v);

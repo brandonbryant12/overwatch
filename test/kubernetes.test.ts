@@ -429,7 +429,10 @@ test("a running container without an instance cannot be read, and is a gap", asy
 test("class: any sequence of measured, unmeasured and failed passes moves a gauge exactly as the kept rule says", async () => {
   const rule = METRIC_RULES[0]!;
   await fc.assert(
-    fc.asyncProperty(fc.array(fc.constantFrom<number | "fail" | null>(490, 64, null, "fail"), { minLength: 1, maxLength: 7 }), async (steps) => {
+    // Never two failures in a row: a second sign-in refusal suspends the source, and a suspended source is not read
+    // at all (that is back-off's own test), so the samples after it would not reach the gauge and the model below,
+    // which knows only "measured or not", would disagree. Found by seed -1422215259 on 2026-11-30.
+    fc.asyncProperty(fc.array(fc.constantFrom<number | "fail" | null>(490, 64, null, "fail"), { minLength: 1, maxLength: 7 }).filter((steps) => !steps.some((s, n) => s === "fail" && steps[n - 1] === "fail")), async (steps) => {
       const r = rig(["usage"]);
       const p = pod("shop-a", "uid-a", { current: "c-1" });
       let model = { over: 0, under: 0, breach: false };

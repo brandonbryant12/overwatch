@@ -11,6 +11,8 @@ import { clock } from "./clock.ts";
 import { json, Store, type Clean, type Writer } from "./store.ts";
 import { act, afterFinding, ask, hourly, keyed } from "./inbox.ts";
 import { adjudicate } from "./agents.ts";
+import { nameCause } from "./causes.ts";
+import { addNote } from "./notes.ts";
 
 export const demoConfig = Effect.fn("demoConfig")(function* (port: number) {
   const fs = yield* FileSystem.FileSystem, path = yield* Path.Path, join = path.join;
@@ -103,9 +105,9 @@ export const seedDemo = Effect.gen(function* () {
   yield* store.tx((w) => Effect.gen(function* () {
     const seq = yield* w.event("commit", s("shop/a1b2c3d4e5f6"), { demo: true, seeded: "commits" });
     for (const [sha, parent, ageMin, subject, files, ins, del, flags, paths] of [
-      ["b7c6d5e4f3a2", "a1b2c3d4e5f6", 18, "feat(shipping): EU carrier quote fallback", 4, 92, 14, ["timeout"], ["src/shipping/eu.ts", "config/carriers.json"]],
-      ["a1b2c3d4e5f6", "9f8e7d6c5b4a", 75, "chore(config): tighten payments timeout & orders pool", 2, 4, 4, ["config", "timeout", "database"], ["config/payments.yaml", "config/database.json"]],
-      ["9f8e7d6c5b4a", null, 360, "chore(release): baseline shop v2.14", 6, 48, 19, [], ["src/checkout/pay.ts", "config/payments.yaml"]],
+      ["b7c6d5e4f3a2", "a1b2c3d4e5f6", 170, "feat(shipping): EU carrier quote fallback (#411)", 4, 92, 14, ["timeout"], ["src/shipping/eu.ts", "config/carriers.json"]],
+      ["a1b2c3d4e5f6", "9f8e7d6c5b4a", 280, "chore(config): tighten payments timeout & orders pool (#408)", 2, 4, 4, ["config", "timeout", "database"], ["config/payments.yaml", "config/database.json"]],
+      ["9f8e7d6c5b4a", null, 1500, "chore(release): baseline shop v2.14", 6, 48, 19, [], ["src/checkout/pay.ts", "config/payments.yaml"]],
     ] as const) {
       yield* w.run("INSERT OR IGNORE INTO commits (app, sha, parent, committed_at, subject, files, insertions, deletions, flags, paths, seq) VALUES ('shop', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         s(sha), parent ? s(parent) : null, now - ageMin * min, s(subject), files, ins, del, json(flags), json(paths), seq);
@@ -131,6 +133,45 @@ export const seedDemo = Effect.gen(function* () {
         { kind: "key_facts", title: "Verified facts", facts: [{ label: "Root setting", value: "timeout_ms: 300 (was 3000)", origin: "code", handle: hCode }, { label: "Error signature", value: "payments timeout after 300ms", origin: "telemetry", handle: hTel }] }], };
     const lSeq = yield* w.event("lens", s("inc_d0c4ab11"), { source: "ai", demo: true });
     yield* w.run("INSERT OR REPLACE INTO lenses (incident, spec, seq) VALUES ('inc_d0c4ab11', ?, ?)", json(lens), lSeq); }));
+  // What each release contained and which problems were first seen after it, as src/releases.ts would have joined
+  // them; and a pull request an OpenCode session made for the pool problem, merged but not yet running in production.
+  yield* store.tx((w) => Effect.gen(function* () {
+    const seqOf = (environment: string, revision: string) => Effect.map(store.get<{ seq: number }>("SELECT seq FROM deploys WHERE environment = ? AND revision = ?", environment, revision), (d) => d!.seq);
+    const host = "https://github.example/acme/shop/pull";
+    const released = [
+      { seq: yield* seqOf("production", "a1b2c3d4e5f6"), at: now - 4 * hour - 14 * min, sha: "a1b2c3d4e5f6", subject: "chore(config): tighten payments timeout & orders pool (#408)", author: "Mira", paths: ["config/payments.yaml", "config/database.json"], pull: 408, title: "Tighten payments timeout and orders pool" },
+      { seq: yield* seqOf("staging", "b7c6d5e4f3a2"), at: now - 2 * hour - 30 * min, sha: "b7c6d5e4f3a2", subject: "feat(shipping): EU carrier quote fallback (#411)", author: "Jonas", paths: ["src/shipping/eu.ts", "config/carriers.json"], pull: 411, title: "EU carrier quote fallback" },
+    ];
+    for (const r of released) {
+      yield* w.run("INSERT INTO rollouts (seq, after_ms, by_ms, exact) VALUES (?, ?, ?, 1)", r.seq, r.at, r.at);
+      yield* w.run("INSERT INTO pulls (url, app, number, title, state, author, merge_commit, merged_ms, checked_ms) VALUES (?, 'shop', ?, ?, 'merged', ?, ?, ?, ?)", s(`${host}/${r.pull}`), r.pull, s(r.title), s(r.author.toLowerCase()), s(r.sha), r.at - 25 * min, now);
+      yield* w.run("INSERT INTO releases (seq, state, kind, commits, checked_ms) VALUES (?, 'loaded', 'forward', 1, ?)", r.seq, now);
+      yield* w.run("INSERT INTO release_commits (seq, position, sha, subject, author, committed_at, files, insertions, deletions, paths, pull) VALUES (?, 0, ?, ?, ?, ?, ?, 4, 4, ?, ?)", r.seq, s(r.sha), s(r.subject), s(r.author), r.at - 26 * min, r.paths.length, json(r.paths), s(`${host}/${r.pull}`));
+    }
+    const [production, staging] = released as [typeof released[number], typeof released[number]];
+    const began: ReadonlyArray<[string, typeof production | null, number, string[]]> = [
+      ["inc_d0c4ab11", production, 14 * min, ["changes config/payments.yaml, which the evidence names", "is about payments, timeout"]],
+      ["inc_d0c0db05", production, 16 * min, ["changes config/database.json, which the evidence names", "is about orders, pool"]],
+      ["inc_d0c5a6e0", staging, 20 * min, ["is the only commit in the release"]],
+      ["inc_d0c1ed9e", null, 0, []], ["inc_d0c3f00d", null, 0, []], ["inc_d0c5ea12", null, 0, []], ["inc_d0c7a1e5", null, 0, []],
+    ];
+    for (const [incident, release, after, why] of began) {
+      const onset = release ? release.at + after : now - 7 * hour;
+      if (release) yield* w.run("INSERT OR REPLACE INTO onsets (incident, at_ms) VALUES (?, ?)", s(incident), onset);
+      if (release) yield* w.run("UPDATE incidents SET first_ms = ? WHERE id = ?", onset, s(incident));
+      yield* w.run("INSERT INTO starts (incident, deploy_seq, onset_ms, after_ms, suspects, ranked) VALUES (?, ?, ?, ?, ?, 1)", s(incident), release?.seq ?? null, onset, release ? after : null, json(release ? [{ sha: release.sha, why }] : []));
+    }
+    const url = s(`${host}/412`), title = s("Restore the orders pool to 20 connections");
+    const linked = yield* w.event("linked", s("inc_d0c0db05"), { url, number: 412, title, demo: true });
+    yield* w.run("INSERT INTO pulls (url, app, number, title, state, author, head, merge_commit, merged_ms, checked_ms) VALUES (?, 'shop', 412, ?, 'merged', 'mira', 'fix/orders-pool', 'c4d5e6f7a8b9', ?, ?)", url, title, now - 12 * min, now);
+    yield* w.run("INSERT INTO links (incident, url, origin, seq, checked_ms) VALUES ('inc_d0c0db05', ?, 'session', ?, ?)", url, linked, now);
+    yield* w.event("pull", s("inc_d0c0db05"), { url, number: 412, state: "merged", title, demo: true });
+    // The two production errors began after the same release and point at the same commit: one cause, as Overwatch
+    // would have made it. And what is kept for next time: the owner's context, and a lesson an investigation left.
+    yield* nameCause(w, { id: "cause_d0c0a1b2c3d4e5f600000001", app: "shop", kind: "release", origin: "overwatch", title: "Problems that began after release a1b2c3d",
+      summary: "Each was first seen within a day of release a1b2c3d reaching production, and the evidence of each points at the same commit (a1b2c3d).", incidents: ["inc_d0c4ab11", "inc_d0c0db05"] });
+    yield* addNote(w, { app: "shop", incident: "inc_d0c4ab11", origin: "owner", kind: "context", text: "We moved to the new payment provider on Friday. Its slowest answers take about 900 ms, so 300 ms was never going to be enough." });
+    yield* addNote(w, { app: "shop", incident: "inc_d0c0db05", origin: "agent", kind: "lesson", jobId: "job_d0c0db050000000000000001", text: "Check pool_size in config/database.json against the request rate before blaming the database." }); }));
   // Its fix, as Overwatch would have proposed it: restore pool_size, verified in isolation, waiting for the owner's P.
   yield* store.tx((w) => Effect.gen(function* () {
     const job = "job_d0c0db050000000000000001", seq = yield* w.event("fix", "inc_d0c0db05" as Clean, { id: "fx_d0c0db05", state: "verified", demo: true });

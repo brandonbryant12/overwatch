@@ -10,7 +10,7 @@ import { Store, type StoreShape } from "../src/store.ts";
 
 /** The services every test program may use: file system, path, child processes and an HTTP client. */
 export const Platform = Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer);
-type PlatformServices = Layer.Success<typeof Platform>;
+export type PlatformServices = Layer.Success<typeof Platform>;
 
 /** Runs a program to its value (or its failure, thrown), with the platform services and a scope. */
 export const run = <A, E>(program: Effect.Effect<A, E, PlatformServices | import("effect").Scope.Scope>): Promise<A> =>

@@ -47,6 +47,11 @@ export class Overwatch extends Context.Service<Overwatch, {
   readonly correct: (id: string, jobId: string, text: string, key: string) => Effect.Effect<void, RequestFailed>;
   readonly generateLens: (id: string, key: string) => Effect.Effect<LensSpec, RequestFailed>;
   readonly handoff: (id: string) => Effect.Effect<HandoffBundle, RequestFailed>;
+  /** Something the agents should know: about a problem, or about an app as a whole. */
+  readonly note: (target: { readonly incident: string } | { readonly app: string }, text: string, key: string) => Effect.Effect<void, RequestFailed>;
+  readonly forget: (seq: number, key: string) => Effect.Effect<void, RequestFailed>;
+  readonly group: (body: { readonly title: string; readonly summary: string; readonly incidents: ReadonlyArray<string> }, key: string) => Effect.Effect<string, RequestFailed>;
+  readonly dissolve: (id: string, key: string) => Effect.Effect<void, RequestFailed>;
 }>()("overwatch/Overwatch") {
   static readonly layer = Layer.effect(
     Overwatch,
@@ -95,6 +100,10 @@ export class Overwatch extends Context.Service<Overwatch, {
         correct: (id, jobId, text, key) => post(Schema.Unknown, `${item(id)}/corrections`, { jobId, text }, key).pipe(Effect.asVoid),
         generateLens: (id, key) => post(LensReply, `${item(id)}/lens`, {}, key).pipe(Effect.map((r) => r.lens)),
         handoff: (id) => get(HandoffBundle, `${item(id)}/handoff`),
+        note: (target, text, key) => post(Schema.Unknown, "notes", { ...target, text }, key).pipe(Effect.asVoid),
+        forget: (seq, key) => post(Schema.Unknown, `notes/${seq}/forget`, {}, key).pipe(Effect.asVoid),
+        group: (body, key) => post(Schema.Struct({ id: Schema.String }), "causes", body, key).pipe(Effect.map((r) => r.id)),
+        dissolve: (id, key) => post(Schema.Unknown, `causes/${encodeURIComponent(id)}/dissolve`, {}, key).pipe(Effect.asVoid),
       });
     }),
   );

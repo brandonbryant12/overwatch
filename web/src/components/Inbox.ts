@@ -6,7 +6,7 @@ import { Effect, Schema, Stream } from "effect";
 import { Snapshot } from "../domain/Overwatch.ts";
 import * as m from "../model.ts";
 import { Command, CompletedMount, defineView, Dom, el, emit, type H, Mount, type Step, TaggedEnum } from "../ui.ts";
-import { headlineOf } from "../story.ts";
+import { headlineOf, pullStanding, sinceLine } from "../story.ts";
 import { ClearIcon } from "./Glyphs.ts";
 
 const Group = Schema.Literals(m.GROUPS);
@@ -95,9 +95,16 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
     const unseen = i.lastSeq > (i.seenSeq ?? 0) && i.group !== "quiet";
     const group = (i.group ?? "") as m.Group;
     const left = !(snapshot.inbox.groups[group] ?? []).includes(id);
-    const why = i.raised === true ? el(h, "div", { class: ["why", "back"] }, "You raised it")
+    // One line of why it is where it is: a raise, a return, work under way, then how far its fix has got, then the release it began after.
+    // Tied to other problems by a shared cause: said after the release it began after, or on its own.
+    const others = Math.max(0, ...(snapshot.sharedCauses ?? []).filter((c) => c.members.includes(id)).map((c) => c.members.length - 1));
+    const began = sinceLine(i.since);
+    const cause = others > 0 ? (began !== null ? `${began} · one of ${others + 1}` : `Shares a cause with ${others} other${others === 1 ? "" : "s"}`) : began;
+    const why = i.raised === true ? el(h, "div", { class: ["why", "back"] }, i.raisedWhy ?? "You raised it")
       : i.returned != null && i.way == null ? el(h, "div", { class: ["why", "back"] }, i.returned.reason)
       : i.group === "working" ? el(h, "div", { class: ["why", "working"] }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), "An agent is on it")
+      : i.pull != null ? el(h, "div", { class: ["why", i.pull.outcome === "held" && "good"] }, pullStanding(i.pull))
+      : cause !== null ? el(h, "div", { class: "why" }, cause)
       : null;
     return el(
       h,

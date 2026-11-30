@@ -1,8 +1,9 @@
 /**
  * The only module that starts another program, through Effect's `ChildProcessSpawner`. Reads (kubectl, git, security,
- * launchctl, tar) run through `run` or `stream`. Anything that leaves the laptop as an effect (a `gh` call, a
- * `git push`, a desktop notice) runs only through `effect`, with a Permit made in the transaction that recorded its
- * intent; `run` refuses it. A build test checks that no other module starts a process.
+ * launchctl, tar, and a `gh` call that only reads the host) run through `run` or `stream`. Anything that leaves the
+ * laptop as an effect (a `gh` call that changes the host, a `git push`, a desktop notice) runs only through `effect`,
+ * with a Permit made in the transaction that recorded its intent; `run` refuses it. A build test checks that no other
+ * module starts a process.
  */
 import { Clock, Effect, Fiber, FileSystem, Option, Path, PlatformError, Redacted, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -17,9 +18,22 @@ export function outbound(command: string, args: ReadonlyArray<string>): string |
   return name === "gh" && args[0] !== "--version" ? "host" : name === "terminal-notifier" ? "notice" : name === "git" && args.includes("push") ? "push" : null;
 }
 
+/** Flags that turn `gh api` into a write: a method, or fields (which make it a POST). */
+const API_WRITES = /^(-X|--method|-f|-F|--field|--raw-field|--input)(=|$)/;
+/**
+ * Whether a `gh` call only reads the host: a view, a list, a diff, the checks of a pull request, or a GET through
+ * `gh api`. The owner allowed these without an intent (2026-11-30); every other `gh` call is still an effect.
+ */
+export function hostRead(command: string, args: ReadonlyArray<string>): boolean {
+  if (command.split("/").at(-1) !== "gh") return false;
+  const [group, op] = args;
+  if (group === "api") return !args.some((a) => API_WRITES.test(a));
+  return (group === "pr" || group === "repo" || group === "run") && (op === "view" || op === "list" || op === "diff" || op === "checks");
+}
+
 /** Runs a read to completion, without a shell, and never fails: a missing program is exit code 127. */
 export const run = (command: string, args: ReadonlyArray<string>, options: Options = {}): Effect.Effect<Result, never, ChildProcessSpawner.ChildProcessSpawner> => {
-  const kind = outbound(command, args);
+  const kind = hostRead(command, args) ? null : outbound(command, args);
   if (kind) return Effect.die(new Error(`${command} is an outbound ${kind}: it runs only as an effect with a committed intent`));
   return start(command, args, options);
 };

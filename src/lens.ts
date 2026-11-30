@@ -8,9 +8,11 @@ import { randomBytes } from "node:crypto";
 import { clock } from "./clock.ts";
 import { AppConfig, policyFor } from "./config.ts";
 import { apiError } from "./errors.ts";
+import { remembered } from "./notes.ts";
 import { after, emptyFolder, OpenCodeClient } from "./opencode.ts";
 import { commits, type CommitSummary } from "./outlook.ts";
 import { clean, errorText } from "./redact.ts";
+import { releaseContext } from "./releases.ts";
 import { json, Store, sql, type Clean } from "./store.ts";
 
 const Tone = Schema.Literals(["neutral", "warn", "error", "ok"]);
@@ -158,6 +160,9 @@ export const generateLens = Effect.fn("generateLens")(function* (id: string) {
     yield* w.run("INSERT OR REPLACE INTO lenses (incident, spec, seq) VALUES (?, ?, ?)", id as Clean, json(grounded), seq); }));
   return { lens: grounded }; });
 
+/** What an ordinary OpenCode session of the owner's may use to look further, said once in every handoff. */
+const EXPLORING = "To look further: ow_repo {action: places} says where each app's checkout is and what each environment runs; {action: fetch}, {action: branches} and {action: worktree, app, ref} (a folder with that commit, or someone's branch, checked out for you to open; the owner's checkout is not touched). ow_datadog (metric, logs, spans, latency per endpoint) and ow_kube (pods, events, usage, logs) read an environment; ow_cases says what earlier investigations found; ow_related lists problems that may share this cause. Leave what you learn with ow_note (no need to ask); name a shared root cause or a design issue with ow_group (ask first).";
+
 /** GET /v2/items/:id/handoff: structured, evidence-grounded mission brief for an interactive OpenCode session. */
 export const buildHandoff = Effect.fn("buildHandoff")(function* (id: string) {
   const config = yield* AppConfig;
@@ -171,18 +176,23 @@ export const buildHandoff = Effect.fn("buildHandoff")(function* (id: string) {
   const fix = yield* sql.get<{ id: string; state: string; data: string }>("SELECT id, state, data FROM fixes WHERE incident = ? ORDER BY seq DESC LIMIT 1", id);
   const res = inv?.result ? (JSON.parse(inv.result) as { verdict: string; counts: Record<string, number>; planned: number; challenge: { outcome: string | null } | null }) : null;
   const hasDb = config.databases.some((d) => d.app === inc.app && d.environment === inc.environment);
-  const mcpTools = ["ow_get", "ow_handoff", "ow_search", "ow_brief", "ow_outlook", ...(hasDb ? ["ow_db"] : []), "ow_investigate", "ow_correct", "ow_act"];
+  const mcpTools = ["ow_get", "ow_handoff", "ow_search", "ow_brief", "ow_outlook", ...(hasDb ? ["ow_db"] : []), "ow_repo", "ow_datadog", "ow_kube", "ow_cases", "ow_related", "ow_note", "ow_group", "ow_investigate", "ow_correct", "ow_act"];
   const commands: string[] = [];
   if (checkout && deploy && previousDeploy) commands.push(`git -C ${checkout} log --stat ${previousDeploy}..${deploy}`, `git -C ${checkout} diff ${previousDeploy}..${deploy}`);
   else if (checkout && deploy) commands.push(`git -C ${checkout} show --stat ${deploy}`);
   for (const v of app?.fixes?.verify ?? []) commands.push(v.join(" "));
   const verdictLine = res ? `${res.verdict.replace("_", " ")} (${res.counts.real ?? 0}/${res.planned} real${res.challenge?.outcome ? `, challenger ${res.challenge.outcome}` : ""})` : "not yet investigated";
   const fixLine = fix ? `${fix.state} (${fix.id}${Predicate.isString((JSON.parse(fix.data) as { summary?: string }).summary) ? `: ${(JSON.parse(fix.data) as { summary?: string }).summary}` : ""})` : "none";
+  // What is stored about its cause and what the owner said of it, so the session starts where Overwatch stands.
+  const release = yield* releaseContext(id), known = (yield* remembered(inc.app, id, inc.title)).context;
   const prompt = [
     `Overwatch focus: ${id} (${inc.app}/${inc.environment} — ${inc.title}).`,
     `Count: ${inc.exact ? inc.count : `${inc.count}+`}${checkout ? ` | Checkout: ${checkout}` : ""}${deploy ? ` | Deployed: ${deploy.slice(0, 12)}${previousDeploy ? ` (prev ${previousDeploy.slice(0, 12)})` : ""}` : ""}.`,
     `Investigation: ${verdictLine}. Fix: ${fixLine}. Policy: investigate=${policy.investigate}, readings=${policy.readings}, fixMode=${policy.fixMode}.`,
     ...(handles.length ? [`Top evidence: ${handles.slice(0, 4).map((h) => `${h.handle} (${h.origin}/${h.source})`).join(", ")}.`] : []),
+    ...release,
+    ...known.map((line) => `Owner's note, ${line}`),
+    EXPLORING,
     `Read full detail with ow_get {"id": "${id}"}; search history with ow_search; check outlook/commits with ow_outlook${hasDb ? "; run read-only DB queries with ow_db" : ""}; ask the owner before ow_investigate, ow_correct, or ow_act. When you open or find a pull request for this problem, record it at once with ow_act {"id": "${id}", "action": "link", "url": "<its address>"} (no need to ask).`,
   ].join("\n");
   const markdown = [
@@ -190,7 +200,10 @@ export const buildHandoff = Effect.fn("buildHandoff")(function* (id: string) {
     ...(checkout ? [`- **Checkout**: \`${checkout}\``] : []), ...(deploy ? [`- **Revision**: \`${deploy}\`${previousDeploy ? ` (previous \`${previousDeploy}\`)` : ""}`] : []),
     `- **Investigation**: ${verdictLine} | **Fix**: ${fixLine} | **Policy**: investigate=${policy.investigate}, readings=${policy.readings}, fixMode=${policy.fixMode}`,
     ...(handles.length ? ["", "## Evidence Handles", ...handles.map((h) => `- \`${h.handle}\` (${h.origin}, ${h.source}): ${h.text}`)] : []),
+    ...(release.length ? ["", "## The Release It Began After", ...release] : []),
+    ...(known.length ? ["", "## The Owner's Notes", ...known.map((line) => `- ${line}`)] : []),
     ...(commands.length ? ["", "## Local Commands", "```sh", ...commands, "```"] : []),
+    "", "## Looking Further", EXPLORING,
     "", "## Overwatch MCP Tools", `Use \`ow_get {"id":"${id}"}\`, \`ow_handoff {"id":"${id}"}\`, \`ow_search\`, \`ow_brief\`, \`ow_outlook\`${hasDb ? ", `ow_db`" : ""}, and confirm before \`ow_investigate\`, \`ow_correct\`, or \`ow_act\`. When you open or find a pull request for this problem, record it at once with \`ow_act {"id":"${id}","action":"link","url":"<its address>"}\` (no need to ask).`,
   ].join("\n");
   return { id, title: inc.title, app: inc.app, env: inc.environment, policy, checkout, deploy, previousDeploy, handles, mcpTools, commands, prompt, markdown }; });

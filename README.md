@@ -49,8 +49,17 @@ bin/overwatch install --config ~/.config/overwatch/config.json  # run it at logi
   and a reason for everything that comes back, a finder, one bar that asks about what is in focus, declarative
   evidence pictures grounded in stored handles, and OpenCode handoff (`o`, `c`, `Shift+O`) are on the keyboard. It
   keeps its own clock, says stale or down by itself, and ages each environment's measurements too.
+- **Cause and effect**: each release's commits and pull requests, the problems first seen after it and the commits
+  their evidence points at, every pull request made for a problem followed until it is merged, released and shown
+  to have worked (or not), and each endpoint's latency before and after a release from Datadog ("POST /orders is
+  slower since release a1b2c3d").
+- **Agents that explore, remember and connect**: a reading can follow a lead (the release's diff, another branch,
+  the cluster, any Datadog query, earlier cases); what an investigation learned and what you told the agents reach
+  the next one; problems that share a cause are read together, found by stored facts, by agents or by you; and you
+  can talk a problem through on its page. `overwatch bench` scores a model on sixteen self-contained cases, so
+  models can be compared by a number.
 - **Agents & read-only DB inspection (`ow_db`)**: investigations by 1–5 independent readings (up to 6 concurrent
-  sessions and 24 tool calls for free local GPU models like GLM 5.3) and a challenger, adjudicated by code; optional
+  sessions and 60 tool calls for free local GPU models like GLM 5.3) and a challenger, adjudicated by code; optional
   read-only SQL inspection (`postgres`, `mysql`, `sqlite`) scoped per `(app, env)` with named parameterized templates
   by default, opt-in guarded `allowSelect`, engine-level read-only flags, env-only credentials, and strict refusal for
   fixers; answers to your questions where you asked them; "Was this right?" corrections that reach the next

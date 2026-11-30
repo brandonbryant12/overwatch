@@ -85,7 +85,7 @@ Every incident renders a useful visual lens immediately with zero latency and ze
 
 ## 5. Adding Custom Declarative Blocks in a Corporate Fork
 
-Because `web/` is outside the 5,500-line `src/` service budget, a corporate fork can add domain-specific visual blocks (for example, a queue-depth heatmap or feature-flag rollout matrix) without touching the core kernel:
+A corporate fork can add domain-specific visual blocks (for example, a queue-depth heatmap or feature-flag rollout matrix) without touching the core kernel:
 
 1. Add the new block variant to `LensBlock` Schema in `web/src/domain/Lens.ts` (and mirror it in `src/lens.ts` if synthesized server-side).
 2. Add a pure Foldkit view function in `web/src/components/VisualLens.ts` using only `web/src/ui.ts` helpers and `web/tokens.css` variables — never `innerHTML`.

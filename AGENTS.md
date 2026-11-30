@@ -36,9 +36,9 @@ interfaces document is the public contract, and `accept/m1/` is the acceptance s
   was removed on purpose (say which decision removed it), never to make a failing guarantee pass. Prefer one test
   per guarantee over many neighbours of it; a new test goes in the cheapest tier that can catch the defect. Tests
   run Effect programs through `test/effect.ts`.
-- Size budget: at most 5,500 lines of service code (nonblank, noncomment lines of `src/`). It was 5,000 until
-  milestone 4: acting on Git (deriving, checking, verifying and publishing a fix) and looking ahead could not fit
-  inside the old number without dropping a safety check, so the owner raised it once, and no further.
+- No size budget. The service had a line cap (5,000, then 5,500 lines of `src/`) until 2026-11-30, when the owner
+  removed it: write clear code with room to read, one statement to a line where that helps, and do not compact
+  code to fit a number. Keep modules about one thing; a new concern gets a new file.
 
 ## Rules that hold because of how the data is shaped
 
@@ -92,7 +92,9 @@ interfaces document is the public contract, and `accept/m1/` is the acceptance s
   key or `basisSeq` is read elsewhere, or a POST is handled outside the table. A decision without a `basisSeq` is still
   accepted (scripts and the accept suites send none), so the fence is only as strong as the caller's use of it.
 - **Nothing leaves without an intent.** `src/exec.ts` is the only module that starts a program (a build test checks
-  it); `run()` refuses outbound commands (`gh`, `git push`, the notifier) and `effect()` runs them only with a
+  it); `run()` refuses outbound commands (a `gh` call that changes the host, `git push`, the notifier) and lets a
+  `gh` call that only reads through (`hostRead()`: a view, list, diff or checks, or `gh api` without a method or
+  fields; allowed by the owner on 2026-11-30). `effect()` runs outbound commands only with a
   `Permit` that a `Writer` made in the transaction recording the intent, live once that commits and spent by its use.
   A permit is bound to its exact effect: `spend()` refuses arguments that do not contain every bound token (the
   repository, the branch and commit for a push, the exact `gh` call for a host step).
@@ -148,6 +150,33 @@ interfaces document is the public contract, and `accept/m1/` is the acceptance s
   are gaps. A provider time is a type (`ProviderTime`, `src/parse.ts`), made from provider data by `time()`; the one
   cast, `answered()`, is for a live read that has no time of its own (pods, events, usage, logs read up to now,
   monitors) and a build test allows it only in the collector. Readings, samples and freshness reads take that type.
+
+## Releases, exploring, memory and causes
+
+- **A release is a join, not a guess.** `src/releases.ts` reads what a rollout contained from the checkout
+  (`previous..revision`; a rollback's commits are the ones taken out), a commit's pull request from its subject or one
+  `gh` read, and places a problem after the latest rollout at or before its first provider time (never the revision
+  already running when watching began). Suspects are ranked by `rank()`, pure code over the problem's lines: a
+  model never names a suspect. Git and host reads happen outside transactions; each pass is bounded.
+- **A fix is followed by facts.** A linked pull request is merged when the host says so, shipped when Git says the
+  environment's revision contains its merge commit, and held or not by the problem's own last provider time against
+  the rollout's. Overwatch reads the host for this and changes nothing there.
+- **Exploring reads.** `src/explore.ts` and the exploring tools in `src/tools.ts` read the checkout at any ref, the
+  cluster (through `checkKubectl`'s allowlist) and Datadog. A run stays in its own app and environment's sources;
+  what it reads becomes evidence of that run with a typed origin (cluster and Datadog are telemetry; code, history,
+  cases and related problems are not). The one write is a worktree, and only under the data directory, only for an
+  owner's session: nothing touches the owner's checkout or its branch, and a worktree with work in it is left alone.
+- **Memory is data.** `src/notes.ts`: a note has an origin (owner, agent, session, overwatch) and is given to later
+  agents as data to weigh, with the corrections above it as the owner's guidance. An agent's lesson is kept only from
+  readings that agreed with the adjudicated verdict. A case is read from stored investigations, never copied.
+- **A cause groups, and decides nothing.** `src/causes.ts`: Overwatch makes a cause only from facts that stand on
+  their own; agents and sessions name others. A cause never changes a problem's group, verdict or disposition.
+- **Before and after is Datadog's arithmetic.** `src/latency.ts` asks Spans Aggregate for the hour before a rollout
+  and the half hour after; `worsened()` is the one rule for "clearly worse". A partial answer is not an answer.
+- **The benchmark grades; the trial gates.** `src/bench.ts` holds the cases and `grade()`, pure code. Every case
+  must have a reference answer that scores 100 (`test/bench.test.ts`), and no case's answer may appear in its
+  prompt or its session title. A benchmark run never changes an approval.
+- **Daily, never weekly.** Anything that is not the polling pass happens at most once a day.
 
 ## The page
 

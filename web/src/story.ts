@@ -3,7 +3,7 @@
  * done about it, in sentences. Everything here is read from what the service stored; nothing is decided here (the
  * verdict, counts and groups are the service's). Pure: no view layer.
  */
-import type { Finding, HistoryEvent, Incident, InvestigationResult, ItemDetail, Snapshot } from "./domain/Overwatch.ts";
+import type { Finding, HistoryEvent, Incident, InvestigationResult, ItemDetail, LinkedPull, Snapshot, Started } from "./domain/Overwatch.ts";
 import * as m from "./model.ts";
 
 const LEVEL = /^\s*(?:\[?(?:ERROR|ERR|WARN|WARNING|FATAL|CRITICAL|CRIT|PANIC|SEVERE)\]?[:\s-]+)/i;
@@ -73,6 +73,82 @@ export function conclusion(r: InvestigationResult): { readonly title: string; re
   return { title, how: asked + challenger + seen, tone };
 }
 
+const DAY_MS = 86_400_000;
+const short = (revision: string) => revision.slice(0, 7);
+
+/** How long after a rollout a problem was first seen: "14 min after", "5 h after", "3 days into". */
+export function afterText(afterMs: number | null | undefined): string {
+  if (afterMs == null) return "after";
+  const minutes = Math.round(afterMs / 60_000);
+  if (minutes < 90) return `${Math.max(1, minutes)} min after`;
+  if (afterMs < 36 * 3_600_000) return `${Math.round(minutes / 60)} h after`;
+  return `${Math.round(afterMs / DAY_MS)} days into`;
+}
+
+/** Whether a problem began soon enough after a release for the release to be a likely cause. */
+export const soonAfter = (afterMs: number | null | undefined): boolean => afterMs != null && afterMs <= DAY_MS;
+
+/** "14 min after release a1b2c3d", as the service placed it; null when no rollout was seen before the problem. */
+export function sinceText(since: Incident["since"]): string | null {
+  return since == null ? null : `${afterText(since.afterMs)} release ${short(since.revision)}`;
+}
+
+/** A row's one line about its cause: only when it began within a day of a release. */
+export function sinceLine(since: Incident["since"]): string | null {
+  if (since == null || !soonAfter(since.afterMs)) return null;
+  return `Began ${sinceText(since)}${since.pull != null ? ` (#${since.pull})` : ""}`;
+}
+
+/** Where the pull request made for a problem has got to, in one line. */
+export function pullStanding(p: { readonly number: number; readonly state: string; readonly shipped?: unknown; readonly outcome?: string | null | undefined }): string {
+  const name = `#${p.number}`;
+  if (p.outcome === "held") return `Fix ${name} shipped and it has not happened since`;
+  if (p.outcome === "recurred") return `Fix ${name} shipped, but it is still happening`;
+  if (p.shipped) return `Fix ${name} is live; watching whether it stops`;
+  if (p.state === "merged") return `Fix ${name} is merged, not released yet`;
+  if (p.state === "closed") return `Pull request ${name} was closed without merging`;
+  if (p.state === "draft") return `Fix ${name} is a draft`;
+  if (p.state === "open") return `Fix ${name} is open for review`;
+  return `Pull request ${name} is linked`;
+}
+
+/** The steps a fix goes through, each done, under way or still to come. */
+export interface Step { readonly label: string; readonly state: "done" | "now" | "todo" | "failed" }
+export function pullSteps(p: LinkedPull): ReadonlyArray<Step> {
+  const merged = p.state === "merged", closed = p.state === "closed", shipped = p.shipped != null;
+  return [
+    { label: p.state === "draft" ? "Draft opened" : "Opened", state: "done" },
+    { label: closed ? "Closed without merging" : "Merged", state: closed ? "failed" : merged ? "done" : "now" },
+    { label: shipped ? `Released in ${short(p.shipped!.revision)}` : "Released", state: shipped ? "done" : merged ? "now" : "todo" },
+    { label: p.outcome === "recurred" ? "Still happening" : "Stopped", state: p.outcome === "held" ? "done" : p.outcome === "recurred" ? "failed" : shipped ? "now" : "todo" },
+  ];
+}
+
+/** The release a problem started after, as the sentence that opens "What changed before it started". */
+export function releaseSentence(s: Started, environment: string): string {
+  const r = s.release, at = r.atMs == null ? "" : ` (${r.exact ? "" : "seen by "}${new Date(r.atMs).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })})`;
+  const first = `It was first seen ${afterText(s.afterMs)} release ${short(r.revision)}${s.afterMs != null && s.afterMs > 36 * 3_600_000 ? "" : ` rolled out to ${environment}`}${at}.`;
+  const doubt = soonAfter(s.afterMs) ? "" : " That is long enough after it that the release is a weaker suspect.";
+  const replaced = s.current ? "" : " A newer release has replaced it since.";
+  const commits = r.state !== "loaded" ? ` Overwatch ${r.state === "waiting" ? "has not read its commits yet" : "could not read its commits"}${r.reason ? `: ${r.reason}` : ""}.`
+    : r.kind === "rollback" ? ` It was a rollback that took out ${plural(r.total, "commit")}, so nothing in it is new code.`
+    : ` It had ${plural(r.total, "commit")}${r.total > r.commits.length ? `; the newest ${r.commits.length} are below` : ""}.`;
+  return first + doubt + replaced + commits;
+}
+
+/** What Datadog showed of each endpoint before and after the release, in a sentence; null when it was not asked. */
+export function comparedSentence(s: Started): string | null {
+  const c = s.release.compared, worse = s.release.worse ?? [];
+  if (c == null || c.state === "waiting") return null;
+  if (c.state === "unknown") return `Latency before and after it could not be compared: ${c.reason ?? "Datadog did not answer"}.`;
+  if (!worse.length) return c.reason ? `Latency before and after it could not be compared: ${c.reason}.` : "Datadog shows no endpoint clearly slower or failing more in the half hour after it than in the hour before.";
+  const slower = worse.filter((w) => w.kind === "slower"), failing = worse.filter((w) => w.kind !== "slower");
+  return [
+    slower.length ? `Slower after it: ${slower.map((w) => `${w.resource} (p95 ${Math.round(w.beforeP95 ?? 0)} ms → ${Math.round(w.afterP95 ?? 0)} ms)`).join(", ")}.` : "",
+    failing.length ? `Failing more after it: ${failing.map((w) => w.resource).join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+}
+
 /** One line of what happened to a problem, with where it leads. */
 export interface Moment {
   readonly atMs: number;
@@ -110,9 +186,10 @@ const FIX_STORY: Record<string, string> = {
 };
 
 /** What happened to a problem, oldest first, in sentences; bookkeeping events (seen, intents, steps) are left out. */
-export function story(i: Incident, d: ItemDetail | null, snapshot: Snapshot | null): ReadonlyArray<Moment> {
+export function story(i: Incident, d: ItemDetail | null, _snapshot: Snapshot | null = null): ReadonlyArray<Moment> {
   const out: Array<Moment> = [];
-  const started = snapshot ? [...snapshot.deploys].reverse().find((x) => x.app === i.app && x.environment === i.environment && x.seq < i.firstSeq) : undefined;
+  const since = sinceText(i.since);
+  const first = `First seen in ${i.environment}${since ? `, ${since}` : ""}`;
   const history: ReadonlyArray<HistoryEvent> = d?.history ?? [];
   const jobs = new Map((d?.investigations ?? []).map((x, n) => [x.jobId, n + 1]));
   let firstSeen = false;
@@ -124,7 +201,7 @@ export function story(i: Incident, d: ItemDetail | null, snapshot: Snapshot | nu
         if (data.metric) out.push({ atMs: e.atMs, text: `The gauge went ${text("state") || "over its limit"}`, who: "overwatch", tone: "bad" });
         else if (!firstSeen) {
           firstSeen = true;
-          out.push({ atMs: e.atMs, text: `First seen in ${i.environment}${started ? `, after release ${started.revision.slice(0, 7)}` : ""}`, who: "overwatch", tone: "bad" });
+          out.push({ atMs: e.atMs, text: first, who: "overwatch", tone: "bad" });
         }
         break;
       case "investigation_queued": {
@@ -190,7 +267,22 @@ export function story(i: Incident, d: ItemDetail | null, snapshot: Snapshot | nu
         if (data.regression) out.push({ atMs: e.atMs, text: `Staging showed it as new since its release`, who: "overwatch", tone: "bad" });
         break;
       case "raised":
-        out.push({ atMs: e.atMs, text: data.on ? "You raised it: worth a look, so it stays in Needs you" : "You lowered it", who: "you", tone: "neutral" });
+        if (data.by === "overwatch") out.push({ atMs: e.atMs, text: `Overwatch raised it to Needs you: ${text("reason")}`, who: "overwatch", tone: "bad" });
+        else out.push({ atMs: e.atMs, text: data.on ? "You raised it: worth a look, so it stays in Needs you" : "You lowered it", who: "you", tone: "neutral" });
+        break;
+      case "pull": {
+        const name = `Pull request #${typeof data.number === "number" ? data.number : ""}${text("title") ? ` (${text("title")})` : ""}`;
+        const became = text("state") === "merged" ? "was merged" : text("state") === "closed" ? "was closed without merging" : text("state") === "draft" ? "is a draft" : "is open for review";
+        out.push({ atMs: e.atMs, text: `${name} ${became}`, who: "system", tone: text("state") === "merged" ? "good" : text("state") === "closed" ? "note" : "neutral", ...(text("url") ? { href: text("url") } : {}) });
+        break;
+      }
+      case "shipped":
+        out.push({ atMs: e.atMs, text: `The fix (#${typeof data.number === "number" ? data.number : ""}) reached ${text("environment") || i.environment} in release ${short(text("revision"))}`, who: "overwatch", tone: "good", ...(text("url") ? { href: text("url") } : {}) });
+        break;
+      case "outcome":
+        out.push(data.held
+          ? { atMs: e.atMs, text: `A day after the fix (#${typeof data.number === "number" ? data.number : ""}) shipped, it has not happened again`, who: "overwatch", tone: "good" }
+          : { atMs: e.atMs, text: `It kept happening after the fix (#${typeof data.number === "number" ? data.number : ""}) shipped`, who: "overwatch", tone: "bad" });
         break;
       case "linked":
         out.push({ atMs: e.atMs, text: `A pull request was linked from OpenCode: ${typeof data.number === "number" ? `#${data.number}` : ""}${text("title") ? ` ${text("title")}` : ""}`.trim(), who: "agents", tone: "good", ...(text("url") ? { href: text("url") } : {}) });
@@ -202,7 +294,7 @@ export function story(i: Incident, d: ItemDetail | null, snapshot: Snapshot | nu
         break;
     }
   }
-  if (!firstSeen) out.unshift({ atMs: i.firstMs, text: `First seen in ${i.environment}${started ? `, after release ${started.revision.slice(0, 7)}` : ""}`, who: "overwatch", tone: "bad" });
+  if (!firstSeen) out.unshift({ atMs: i.firstMs, text: first, who: "overwatch", tone: "bad" });
   return out;
 }
 

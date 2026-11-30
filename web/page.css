@@ -721,6 +721,8 @@ body[data-link="down"] .groups, body[data-link="down"] .stage { opacity: 0.55; f
 .short-list dt { font-weight: 600; font-size: 0.875rem; }
 .short-list dd { margin: 0; color: var(--ink-secondary); overflow-wrap: anywhere; }
 .app-page [data-differ] { margin-top: 44px; }
+.app-page [data-releases] { margin-top: 44px; }
+.app-page [data-releases] .releases { margin-top: 16px; }
 .rollout { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 0.875rem; }
 .rollout th, .rollout td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border-hairline); }
 .rollout thead th { font-size: var(--text-sm); font-weight: 600; color: var(--ink-muted); }
@@ -742,7 +744,96 @@ body[data-link="down"] .groups, body[data-link="down"] .stage { opacity: 0.55; f
 }
 .row:hover .row-raise, .row.focused .row-raise, .row-raise:focus-visible { visibility: visible; }
 .row-raise:hover { color: var(--ink-primary); border-color: var(--accent-border); }
-.pulls { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; max-width: 820px; }
+.pulls { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 14px; max-width: 820px; }
 .pulls li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .pulls a { color: var(--accent); overflow-wrap: anywhere; }
 .pulls .muted { font-size: var(--text-sm); }
+.pull-standing { flex-basis: 100%; margin: 2px 0 0; }
+.pull-standing.bad { color: var(--state-error); }
+.pull-standing.good { color: var(--state-ok); }
+
+/* A fix's steps in words: done ones in full ink, the one under way marked, the rest muted. No pills. */
+.trail { flex-basis: 100%; list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 0; font-size: var(--text-sm); color: var(--ink-muted); }
+.trail li { display: flex; align-items: center; }
+.trail li + li::before { content: "→"; margin: 0 9px; color: var(--ink-muted); }
+.trail li.done { color: var(--ink-primary); }
+.trail li.now { color: var(--state-active); }
+.trail li.now::after { content: " (next)"; white-space: pre; color: var(--ink-muted); }
+.trail li.failed { color: var(--state-error); }
+.why.good { color: var(--state-ok); }
+
+/* What changed before a problem started: the release's commits, suspects first, each a few plain lines. */
+.block.release > p { max-width: 820px; margin: 0 0 12px; }
+.commits { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 12px; max-width: 820px; }
+.commit { padding-left: 12px; border-left: 2px solid var(--border-hairline); }
+.commit.suspect { border-left-color: var(--state-warn); }
+.commit p { margin: 0; overflow-wrap: anywhere; }
+.commit-subject { font-weight: 600; }
+.commit .muted { font-size: var(--text-sm); }
+.commit .muted a { color: var(--accent); }
+.commit-why { margin-top: 3px !important; color: var(--ink-secondary); }
+
+/* An app's recent releases: one short entry each, the ones with open problems marked by a thin line. */
+.releases { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; max-width: 900px; }
+.release-line { padding-left: 12px; border-left: 2px solid var(--border-hairline); }
+.release-line.has-problems { border-left-color: var(--state-error); }
+.release-line p { margin: 0; }
+.release-head { font-weight: 600; }
+.release-head a { color: inherit; }
+.release-head .muted { font-weight: 400; }
+.release-after { margin-top: 6px !important; color: var(--ink-secondary); }
+.release-line .problem-lines { margin-top: 4px; }
+
+/* Talking a problem through: the thread reads as a conversation (who spoke, then what they said), with questions to
+   start from as plain buttons and one field for what the agents cannot see. */
+.turn .who { margin: 0 0 2px; font-size: var(--text-sm); color: var(--ink-muted); }
+.turn .who + .question { margin-bottom: 10px; }
+.turn + .turn { padding-top: 14px; border-top: 1px solid var(--border-hairline); }
+.starters { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; max-width: 820px; }
+.starter {
+  padding: 7px 12px; border: 1px solid var(--border-hairline); border-radius: var(--radius-md); background: transparent;
+  color: var(--ink-secondary); font-size: var(--text-sm); text-align: left; cursor: pointer;
+}
+.starter:hover { background: var(--bg-hover); color: var(--ink-primary); border-color: var(--ink-muted); }
+.starter:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.note-form { margin-top: 22px; max-width: 820px; display: grid; gap: 8px; }
+.note-form .sub-title { margin: 0; }
+.note-form .field {
+  width: 100%; min-height: 64px; padding: 10px 12px; resize: vertical; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md); background: var(--bg-well); color: var(--ink-primary); line-height: 1.5;
+}
+.note-form .field:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-surface); }
+.note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.note-actions .muted { font-size: var(--text-sm); }
+.notes { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; max-width: 820px; }
+.notes li { padding-left: 12px; border-left: 2px solid var(--border-strong); }
+.notes p { margin: 0; overflow-wrap: anywhere; }
+.notes .muted { font-size: var(--text-sm); }
+.side-block .notes { margin-top: 0; }
+button.link { padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
+button.link:hover { color: var(--ink-primary); }
+
+/* Problems that belong together. */
+.status-note.shared a { color: var(--ink-primary); font-weight: 600; }
+.related-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; max-width: 820px; }
+.related-list li { display: grid; grid-template-columns: 10px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.related-list a { color: var(--ink-primary); font-weight: 600; }
+.related-list p { margin: 2px 0 0; font-size: var(--text-sm); }
+.related-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 16px 0 0; }
+.related-group .muted { font-size: var(--text-sm); }
+.cause-lines, .case-lines { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; max-width: 900px; }
+.cause-lines li { padding-left: 12px; border-left: 2px solid var(--state-error); }
+.cause-lines a, .case-lines a { color: var(--ink-primary); font-weight: 600; }
+.cause-lines p, .case-lines p { margin: 2px 0 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.home .home-block[data-shared-causes] { margin-top: 36px; }
+.app-page [data-shared-causes], .app-page [data-knowledge] { margin-top: 44px; }
+.app-page [data-knowledge] .home-columns { margin-top: 18px; }
+.block-head .muted { font-size: var(--text-sm); }
+.problem.cause .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* Worth improving: one sentence a line, the ones that need acting on marked by a thin line. */
+.improve-lines { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; max-width: 900px; }
+.improve-lines li { padding-left: 12px; border-left: 2px solid var(--border-strong); overflow-wrap: anywhere; }
+.improve-lines li.bad { border-left-color: var(--state-error); }
+.improve-lines a { color: var(--ink-primary); font-weight: 600; }
+.home .home-block[data-improve] { margin-top: 36px; }

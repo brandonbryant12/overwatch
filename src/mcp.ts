@@ -25,6 +25,9 @@ import { buildHandoff, lensesFor } from "./lens.ts";
 import { OpenCodeClient } from "./opencode.ts";
 import { commits, comparisons, forecasts } from "./outlook.ts";
 import { errorText } from "./redact.ts";
+import { related } from "./causes.ts";
+import { notesOf } from "./notes.ts";
+import { pullsOf, startOf } from "./releases.ts";
 import { snapshot } from "./snapshot.ts";
 import { Store } from "./store.ts";
 import { inputSchema, type Owner, TOOLS, Tools } from "./tools.ts";
@@ -33,7 +36,7 @@ import { inputSchema, type Owner, TOOLS, Tools } from "./tools.ts";
 const Failure = Schema.Struct({ error: Schema.String });
 
 /** Each tool as MCP lists it: its closed input schema from its parameters Schema. Arguments reach `Tools.call` as sent. */
-const READS = new Set(["ow_telemetry", "ow_db", "ow_code_search", "ow_code_read", "ow_history", "ow_inbox", "ow_get", "ow_handoff", "ow_search", "ow_brief", "ow_outlook"]);
+const READS = new Set(["ow_telemetry", "ow_db", "ow_code_search", "ow_code_read", "ow_history", "ow_inbox", "ow_get", "ow_handoff", "ow_search", "ow_brief", "ow_outlook", "ow_review", "ow_release", "ow_diff", "ow_cases", "ow_related", "ow_datadog", "ow_kube"]);
 const definitions = TOOLS.map((t) =>
   Tool.dynamic(t.name, { description: t.description, parameters: inputSchema(t.parameters), success: Schema.Unknown, failure: Failure }).annotate(Tool.Readonly, READS.has(t.name)));
 const toolkit = Toolkit.make(...definitions);
@@ -62,7 +65,7 @@ const owner = Effect.gen(function* () {
 /** An item in full, as the page and the owner tools see it: its fix attempts, staging comparison, and visual lenses. */
 export const itemOf = Effect.fnUntraced(function* (id: string) {
   const d = yield* detail(id), l = yield* lensesFor(id);
-  return { ...d, fixable: Boolean((yield* AppConfig).apps[d.incident.app]?.fixes), fixes: yield* (yield* Fixes).forItem(id), comparison: (yield* comparisons).find((c) => c.incident === id) ?? null, ...(l.lens ? { lens: l.lens, lenses: l.lenses } : {}) };
+  return { ...d, started: yield* startOf(id), pulls: yield* pullsOf(id), related: yield* related(id), notes: (yield* notesOf(d.incident.app, id, 60)).filter((n) => n.incident === id), fixable: Boolean((yield* AppConfig).apps[d.incident.app]?.fixes), fixes: yield* (yield* Fixes).forItem(id), comparison: (yield* comparisons).find((c) => c.incident === id) ?? null, ...(l.lens ? { lens: l.lens, lenses: l.lenses } : {}) };
 });
 
 const handlers = toolkit.toLayer(Effect.gen(function* () {

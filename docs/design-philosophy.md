@@ -71,5 +71,5 @@ owner's own interactive OpenCode session with exact SHAs, handles, and commands.
 
 One process, one file, and one library: Effect. Services are layers, failures are typed, every value from outside is
 decoded by a schema, and the database, programs, HTTP, MCP and the command line are Effect's own modules rather than
-hand-written ones, so there is less of ours to read. The service has no build step; only the page is bundled. At most 5,500 lines for the service (5,000 until fixes and forecasting arrived in milestone 4). A fork can read
+hand-written ones, so there is less of ours to read. The service has no build step; only the page is bundled. The service had a line cap until 2026-11-30; the owner removed it in favour of clear code with room to read. A fork can read
 all of it.

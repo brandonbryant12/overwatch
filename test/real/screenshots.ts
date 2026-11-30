@@ -124,8 +124,18 @@ try {
       await shot("desktop-dark-investigation-full", true);
       await evaluate("document.querySelector('.nav-app-name')?.click(); true");
       await shot("desktop-dark-app", true);
-      // A pull request linked from an OpenCode session, and a quiet problem raised from its row.
-      await evaluate(`fetch("/v2/items/inc_d0c0db05/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "link", url: "https://github.example/acme/shop/pull/412", title: "Restore the orders pool to 20 connections" }) }).then((r) => r.status)`);
+      // A cause two problems share, on its own page; then a starter question placed in the bar on a problem.
+      await evaluate("document.querySelector('[data-shared-causes] a')?.click(); true");
+      await sleep(400);
+      await shot("desktop-dark-cause", true);
+      await evaluate("document.querySelector('[data-item-id=inc_d0c4ab11]')?.click(); true");
+      await sleep(600);
+      await evaluate("document.querySelector('[data-starter]')?.click(); true");
+      await sleep(300);
+      await evaluate("document.querySelector('[data-talk]')?.scrollIntoView({ block: 'start' }); true");
+      await shot("desktop-dark-talk");
+      await evaluate("window.scrollTo(0, 0); true");
+      // A quiet problem raised from its row, then the problem whose fix an OpenCode session linked (seeded by the demo).
       await evaluate("document.querySelector('[data-toggle=quiet][aria-expanded=false]')?.click(); document.querySelector('[data-raise]')?.click(); true");
       await sleep(600);
       await shot("desktop-dark-raised");
