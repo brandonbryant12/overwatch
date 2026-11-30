@@ -64,13 +64,13 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, conne
             h,
             "button",
             {
-              class: ["nav-env", `h-${health}`, focus === e.subject && "current"],
+              class: ["nav-env", `h-${health}`, focus === e.subject && "current", health === "quiet" && signal?.state === "regression" && "caveat"],
               attrs: { type: "button", "data-env": e.environment, "data-app": e.app, "data-health": health, "data-subject": e.subject, title: m.healthLine(health, errors) },
               on: [h.Key(e.subject), h.OnClick(Message.ClickedEnvironment({ subject: e.subject }))],
             },
             el(h, "span", { class: "dot", attrs: { "aria-hidden": "true" } }),
             el(h, "span", { class: "nav-env-name" }, e.environment),
-            el(h, "span", { class: "nav-env-word" }, health === "attention" ? `${errors} error${errors === 1 ? "" : "s"}` : m.HEALTH_LABEL[health] ?? ""),
+            el(h, "span", { class: "nav-env-word" }, health === "attention" ? `${errors} error${errors === 1 ? "" : "s"}` : health === "quiet" && signal?.state === "regression" ? "Healthy, but" : m.HEALTH_LABEL[health] ?? ""),
             left !== null && el(h, "span", { class: "nav-ahead", attrs: { title: left.long } }, left.short),
             signal?.state === "regression" &&
               el(h, "span", { class: "nav-ahead", attrs: { title: "This staging release shows a problem production does not have" } }, "new problem in this release"),

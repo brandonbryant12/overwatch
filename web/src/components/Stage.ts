@@ -240,30 +240,34 @@ const Button = (h: H, off: boolean, action: ItemAction, label: string, title: st
   );
 
 /** What the owner can do: put it away three ways, have it looked into or fixed, take it to OpenCode; the rest under More. */
-const Decide = (h: H, i: Incident, d: ItemDetail | null, props: Props) => {
+/**
+ * What to do, in one place under what is happening: the suggested next step beside the actions that carry it out,
+ * then the ways to put it away. Everything else is under More or on the keyboard.
+ */
+const Decide = (h: H, i: Incident, d: ItemDetail | null, props: Props, next: string | null) => {
   const off = props.connection === "down";
   const done = d?.investigations.filter((x) => x.result).at(-1);
   const fixing = (d?.fixes ?? []).some((f) => ["queued", "proposing", "verifying", "verified", "published", "draft"].includes(f.state));
+  const ready = d?.fixes.some((f) => f.action) ?? false;
   const running = d?.investigations.some((x) => !x.result && (x.state === "queued" || x.state === "running"));
+  const canFix = done !== undefined && d?.fixable === true && !fixing;
+  const suggestion = ready ? "A verified fix is ready: review it under Fix and open its draft pull request."
+    : next !== null ? next
+    : running ? "Agents are looking into it; their conclusion appears below."
+    : done === undefined ? "Have agents investigate it, or put it away if you already know why it happens."
+    : done.result?.verdict === "not_real" ? "The agents found it is not a real problem; mark it done or mute it."
+    : "Read how Overwatch knows below, then decide.";
   return el(
     h,
-    "div",
-    { class: "decide", attrs: { role: "group", "aria-label": "What to do" } },
+    "section",
+    { class: ["block", "decide"], attrs: { role: "group", "aria-label": "What to do" } },
+    el(h, "h2", { class: "block-title" }, "What to do"),
+    el(h, "p", { class: "suggestion" }, el(h, "span", { class: "muted" }, next !== null && !ready ? "Suggested: " : ""), suggestion),
     el(
       h,
       "div",
       { class: "decide-group" },
-      i.way != null
-        ? Button(h, off, "undo", "Put back in the inbox", "Undo the last decision (u)")
-        : Button(h, off, "done", "Done", "Dealt with; it comes back if it happens again (d)"),
-      Button(h, off, "later", "Later…", "Put it off until something changes, or until a time (l)"),
-      Button(h, off, "never", "Mute…", "Never show it again unless it gets much worse (n)"),
-    ),
-    el(
-      h,
-      "div",
-      { class: "decide-group" },
-      done !== undefined && d?.fixable === true && !fixing && Button(h, off, "fix", "Prepare a fix", "Have an agent choose and verify a fix (f)", true),
+      canFix && Button(h, off, "fix", "Prepare a fix", "Have an agent choose and verify a fix (f)", true),
       !running && Button(h, off, "investigate", done ? "Investigate again" : "Investigate", "Have independent agents look into it (i)", done === undefined),
       Button(h, off, "open", "Open in OpenCode", "Continue in an OpenCode session with this problem loaded (o)"),
       el(
@@ -282,10 +286,21 @@ const Decide = (h: H, i: Incident, d: ItemDetail | null, props: Props) => {
             props.handoffCopied ? "Copied for OpenCode" : "Copy a prompt for OpenCode",
           ),
           el(h, "button", { class: "menu-item", attrs: { type: "button", "data-action": "handoffSheet", title: "Shift-O" }, on: [h.Disabled(off), h.OnClick(Message.ClickedAction({ action: "handoffSheet" }))] }, "Choose how to hand it to OpenCode…"),
-          i.way == null && el(h, "button", { class: "menu-item", attrs: { type: "button", "data-action": "worse", title: "w" }, on: [h.Disabled(off), h.OnClick(Message.ClickedAction({ action: "worse" }))] }, "Put off until it gets worse"),
           done !== undefined && el(h, "button", { class: "menu-item", attrs: { type: "button", "data-action": "correct", title: "y" }, on: [h.Disabled(off), h.OnClick(Message.ClickedAction({ action: "correct" }))] }, "Was this right? Correct Overwatch…"),
         ),
       ),
+    ),
+    el(
+      h,
+      "div",
+      { class: ["decide-group", "put-away"] },
+      el(h, "span", { class: "muted" }, i.way != null ? "It is put away." : "Or put it away:"),
+      i.way != null
+        ? Button(h, off, "undo", "Put back in the inbox", "Undo the last decision (u)")
+        : Button(h, off, "done", "Done", "Dealt with; it comes back if it happens again (d)"),
+      Button(h, off, "later", "Later…", "Put it off until something changes, or until a time (l)"),
+      i.way == null && Button(h, off, "worse", "Until worse", "Put it off until it gets worse (w)"),
+      Button(h, off, "never", "Mute…", "Hide it unless it gets much worse or more severe (n)"),
     ),
   );
 };
@@ -507,7 +522,6 @@ const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snap
     ),
     wayText !== null && el(h, "p", { class: "status-note" }, wayText, way?.reason ? ` Your note: “${way.reason}”.` : ""),
     i.returned != null && way == null && el(h, "p", { class: ["status-note", "back"] }, `It came back: ${i.returned.reason}`),
-    Decide(h, i, d, props),
     el(
       h,
       "div",
@@ -529,16 +543,10 @@ const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snap
               ? "The agents did not write a summary. Their findings are under How Overwatch knows."
               : `${i.app} ${i.environment} logged this ${i.exact ? plural(i.count, "time") : `at least ${plural(i.count, "time")}`}. Nobody has looked into why yet.`),
           ),
-          (t.impact !== null || t.next !== null) &&
-            el(
-              h,
-              "dl",
-              { class: "facts-inline" },
-              t.impact !== null && el(h, "div", {}, el(h, "dt", {}, "Who it affects"), el(h, "dd", {}, t.impact)),
-              t.next !== null && el(h, "div", {}, el(h, "dt", {}, "Suggested next step"), el(h, "dd", {}, t.next)),
-            ),
+          t.impact !== null && el(h, "dl", { class: "facts-inline" }, el(h, "div", {}, el(h, "dt", {}, "Who it affects"), el(h, "dd", {}, t.impact))),
           d?.comparison != null && el(h, "section", { class: "panel" }, el(h, "h3", {}, "Staging against production"), el(h, "p", {}, m.comparisonText(d.comparison) ?? "")),
         ),
+        Decide(h, i, d, props, t.next),
         HowWeKnow(h, i, d, now),
         FixBlock(h, d, props.wallNow),
         Timeline(h, story(i, d, snapshot), i.id, now),
@@ -622,6 +630,25 @@ const Reading = (h: H, slot: string | number, verdict: string | null | undefined
   );
 };
 
+/** The investigation in three lines: why most agreed, why the others did not, what the challenger found. */
+const InShort = (h: H, r: NonNullable<ItemDetail["investigations"][number]["result"]>, d: ItemDetail, challenge: { readonly outcome?: string | null | undefined; readonly reason?: string | null | undefined } | null) => {
+  const cause = (x: (typeof r.readings)[number]) => d.findings.find((f) => f.id === x.findingId)?.body?.cause ?? x.reason ?? null;
+  const said = (xs: ReadonlyArray<(typeof r.readings)[number]>) => [...new Set(xs.map(cause).filter((c): c is string => Boolean(c)))];
+  const agree = r.readings.filter((x) => x.verdict === r.verdict), others = r.readings.filter((x) => x.verdict !== r.verdict);
+  const word = (v: string | null | undefined) => (v ? VERDICT[v]?.toLowerCase() ?? v : "did not finish");
+  const lines: Array<readonly [string, string]> = [];
+  if (agree.length && said(agree).length) lines.push([`Why ${agree.length === r.planned ? "all" : agree.length} found it ${word(r.verdict)}`, said(agree).join(" · ")]);
+  for (const x of others) lines.push([`Agent ${x.slot}: ${word(x.verdict)}`, cause(x) ?? "No finding was filed."]);
+  if (challenge) lines.push(["The challenger", `${challenge.outcome === "upheld" ? "Could not disprove it" : challenge.outcome === "disproved" ? "Disproved it" : challenge.outcome === "unsure" ? "Could not decide" : "Did not report"}${challenge.reason ? `: ${challenge.reason}` : "."}`]);
+  return lines.length === 0 ? null : el(
+    h,
+    "section",
+    { class: ["block", "in-short"] },
+    el(h, "h2", { class: "block-title" }, "In short"),
+    el(h, "dl", { class: "short-list" }, ...lines.map(([k, v]) => el(h, "div", {}, el(h, "dt", {}, k), el(h, "dd", {}, ...TextWithHandles(h, v))))),
+  );
+};
+
 const InvestigationView = (h: H, i: Incident, d: ItemDetail, jobId: string, props: Props, snapshot: Snapshot) => {
   const now = props.serverNow ?? snapshot.atMs;
   const n = d.investigations.findIndex((x) => x.jobId === jobId);
@@ -649,6 +676,7 @@ const InvestigationView = (h: H, i: Incident, d: ItemDetail, jobId: string, prop
       el(h, "p", { class: "standfirst" }, c ? c.how : "Each agent works on its own copy of the evidence and does not see the others."),
       el(h, "p", { class: "logged" }, el(h, "span", {}, "About"), el(h, "a", { attrs: { href: back } }, headline)),
     ),
+    r !== null && InShort(h, r, d, challenge),
     r !== null &&
       el(
         h,
@@ -697,6 +725,17 @@ const InvestigationView = (h: H, i: Incident, d: ItemDetail, jobId: string, prop
 
 // ---------------------------------------------------------------- an environment, a source
 
+/** Readings left out of an environment's health ("disk:logs"), in words: which source, which kind of reading. */
+const notMeasured = (excluded: ReadonlyArray<string>) => {
+  const bySource = new Map<string, Array<string>>();
+  for (const x of excluded) {
+    const at = x.lastIndexOf(":"), source = at > 0 ? x.slice(0, at) : x, reading = at > 0 ? x.slice(at + 1) : "readings";
+    bySource.set(source, [...(bySource.get(source) ?? []), reading]);
+  }
+  const parts = [...bySource].map(([source, readings]) => `${readings.join(" and ")} from the ${source} source`);
+  return `Not part of this environment's health: ${parts.join("; ")}. Overwatch does not expect those readings here, so a problem that shows only there will not change the health above.`;
+};
+
 const EnvironmentView = (h: H, subject: string, props: Props, snapshot: Snapshot) => {
   const e = snapshot.environments.find((x) => x.subject === subject);
   if (!e) return el(h, "div", { class: "page" }, el(h, "h2", { class: "headline" }, "This environment is not watched."));
@@ -723,7 +762,7 @@ const EnvironmentView = (h: H, subject: string, props: Props, snapshot: Snapshot
       el(h, "p", { class: "eyebrow" }, el(h, "span", { class: "dot", attrs: { "aria-hidden": "true" } }), `${e.app} · ${m.HEALTH_LABEL[health] ?? ""}`),
       el(h, "h2", { class: "headline" }, e.environment),
       el(h, "p", { class: "standfirst" }, m.healthLine(health, errors, open.filter((i) => i.active).length - errors), deploy ? ". Running " : "", deploy ? el(h, "code", {}, deploy.revision.slice(0, 7)) : null, deploy?.previous ? `, released over ${deploy.previous.slice(0, 7)}` : "", "."),
-      e.excluded.length > 0 && el(h, "p", { class: "muted" }, `Not measured here: ${e.excluded.join(", ")}.`),
+      e.excluded.length > 0 && el(h, "p", { class: "muted" }, notMeasured(e.excluded)),
     ),
     el(
       h,
@@ -738,7 +777,8 @@ const EnvironmentView = (h: H, subject: string, props: Props, snapshot: Snapshot
           "section",
           { class: "block" },
           el(h, "h2", { class: "block-title" }, "Open problems"),
-          open.length ? el(h, "ul", { class: "problem-lines" }, ...open.map((i) => ProblemLine(h, i, now))) : el(h, "p", { class: "quiet-note" }, "None open."),
+          open.length ? el(h, "ul", { class: "problem-lines" }, ...open.map((i) => ProblemLine(h, i, now)))
+            : el(h, "p", { class: "quiet-note" }, health === "quiet" || health === "attention" ? "None open." : "None recorded, but Overwatch cannot read everything here, so this may not be the whole picture."),
           away.length > 0 &&
             el(h, "details", { class: "disclosure" }, el(h, "summary", {}, `${plural(away.length, "problem")} you put away`), el(h, "ul", { class: "problem-lines" }, ...away.map((i) => ProblemLine(h, i, now)))),
         ),
@@ -800,7 +840,8 @@ const SourceView = (h: H, subject: string, props: Props, snapshot: Snapshot) => 
       h,
       "section",
       { class: "panel" },
-      el(h, "h3", {}, "Readings"),
+      el(h, "h3", {}, x.failure ? "Last successful readings" : "Readings"),
+      x.failure && el(h, "p", { class: "muted" }, "From before it stopped being readable; nothing newer has been measured."),
       el(
         h,
         "ul",

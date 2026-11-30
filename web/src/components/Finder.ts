@@ -7,6 +7,7 @@ import { Incident, SearchHit } from "../domain/Overwatch.ts";
 import * as m from "../model.ts";
 import { Overwatch } from "../services/Overwatch.ts";
 import { Command, defineView, el, emit, Option, run, type Step, TaggedEnum } from "../ui.ts";
+import { readable } from "../story.ts";
 import { SearchIcon } from "./Glyphs.ts";
 import { Opening, sheet } from "./Sheet.ts";
 
@@ -126,7 +127,7 @@ export const view = defineView<Model, Message, Props>((model, props, h) => {
             { class: ["result", n === model.selected && "selected"], attrs: { "data-result-id": r.id, role: "option" }, on: [h.Key(r.id), h.OnClick(Message.ClickedResult({ id: r.id }))] },
             el(h, "b", {}, r.title),
             el(h, "span", { class: "where" }, where(r.id)),
-            r.excerpt.trim() === r.title.trim() ? null : el(h, "span", { class: "excerpt" }, r.excerpt),
+            readable(r.excerpt) === "" || readable(r.excerpt) === r.title.trim() ? null : el(h, "span", { class: "excerpt" }, readable(r.excerpt)),
           )
         )
         : [el(h, "li", { class: "no-results" }, `Nothing matches “${model.q}”`)]),

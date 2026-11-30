@@ -66,16 +66,18 @@ export const EnvCard = <M>(h: H<M>, snapshot: Snapshot, e: Env, props: Pick<Boar
   const deploy = deployOf(snapshot, e);
   const { left, signal } = ahead(snapshot, e, now);
   const shown = open.slice(0, big ? 6 : 3);
+  // Healthy by its own readings, but its release shows a problem production does not have: say both.
+  const caveat = health === "quiet" && signal?.state === "regression";
   return el(
     h,
     "article",
-    { class: ["env-card", `h-${health}`], attrs: { "data-card": e.subject }, on: [h.Key(e.subject)] },
+    { class: ["env-card", `h-${health}`, caveat && "caveat"], attrs: { "data-card": e.subject }, on: [h.Key(e.subject)] },
     el(
       h,
       "header",
       {},
       el(h, "a", { class: "env-card-name", attrs: { href: hrefOf({ kind: "env", app: e.app, env: e.environment }) } }, e.environment),
-      el(h, "span", { class: "health-word" }, el(h, "span", { class: "dot", attrs: { "aria-hidden": "true" } }), m.HEALTH_LABEL[health] ?? ""),
+      el(h, "span", { class: "health-word" }, el(h, "span", { class: "dot", attrs: { "aria-hidden": "true" } }), caveat ? "Healthy, but watch this release" : m.HEALTH_LABEL[health] ?? ""),
     ),
     el(h, "p", { class: "env-card-line" }, m.healthLine(health, errors, active.length - errors)),
     deploy !== undefined && el(h, "p", { class: "env-card-rev" }, "Running ", el(h, "code", {}, deploy.revision.slice(0, 7)), deploy.previous ? el(h, "span", {}, ` · was ${deploy.previous.slice(0, 7)}`) : null),
@@ -83,7 +85,7 @@ export const EnvCard = <M>(h: H<M>, snapshot: Snapshot, e: Env, props: Pick<Boar
     signal?.state === "regression" && el(h, "p", { class: "env-card-ahead" }, "This staging release has a problem production does not."),
     shown.length > 0
       ? el(h, "ul", { class: "problem-lines" }, ...shown.map((i) => ProblemLine(h, i, now)))
-      : health === "quiet" ? null : el(h, "p", { class: "env-card-none" }, "No open problems recorded."),
+      : health === "quiet" ? null : el(h, "p", { class: "env-card-none" }, "Nothing recorded; health cannot be read, so problems may be missing."),
     open.length > shown.length && el(h, "a", { class: "more-link", attrs: { href: hrefOf({ kind: "env", app: e.app, env: e.environment }) } }, `${plural(open.length - shown.length, "more problem")} →`),
   );
 };
@@ -240,16 +242,22 @@ export const Home = <M>(h: H<M>, props: BoardProps, handlers: BoardHandlers<M>) 
   );
 };
 
-/** One app: its environments as a row of cards, then every open problem in it, then its recent commits. */
+/** One app: its environments side by side, then how they differ: releases, problems seen in one place, blind spots. */
 export const AppPage = <M>(h: H<M>, app: string, props: BoardProps) => {
   const { snapshot } = props;
   const now = props.serverNow ?? snapshot.atMs;
   const envs = snapshot.environments.filter((e) => e.app === app);
   if (!envs.length) return el(h, "div", { class: "page" }, el(h, "h1", { class: "headline" }, `No app called ${app} is watched.`));
-  const open = problemsOf(snapshot, app);
+  const health = (e: Env) => m.cellHealth(e, props.connection, props.serverNow);
+  const worst = [...envs].sort((a, b) => (m.HEALTH_RANK[health(a)] ?? 9) - (m.HEALTH_RANK[health(b)] ?? 9))[0]!;
+  const open = problemsOf(snapshot, app).filter((i) => i.active);
   const commits = (snapshot.outlook?.commits ?? []).filter((c) => c.app === app).slice(0, 8);
-  const worst = [...envs].sort((a, b) => (m.HEALTH_RANK[m.cellHealth(a, props.connection, props.serverNow)] ?? 9) - (m.HEALTH_RANK[m.cellHealth(b, props.connection, props.serverNow)] ?? 9))[0]!;
-  const worstHealth = m.cellHealth(worst, props.connection, props.serverNow);
+  // A problem "only here" is one whose words appear in exactly one environment of the app.
+  const places = new Map<string, Set<string>>();
+  for (const i of open) places.set(headlineOf(i), (places.get(headlineOf(i)) ?? new Set()).add(i.environment));
+  const onlyHere = envs.map((e) => ({ e, xs: open.filter((i) => i.environment === e.environment && places.get(headlineOf(i))!.size === 1) })).filter((x) => x.xs.length);
+  const blind = envs.filter((e) => !["quiet", "attention"].includes(health(e)));
+  const cell = (yes: boolean) => el(h, "td", { class: yes ? "in" : "out" }, yes ? "in" : "–");
   return el(
     h,
     "div",
@@ -258,30 +266,54 @@ export const AppPage = <M>(h: H<M>, app: string, props: BoardProps) => {
     el(
       h,
       "header",
-      { class: ["page-head", `tone-${worstHealth}`] },
+      { class: ["page-head", `tone-${health(worst)}`] },
       el(h, "h1", { class: "headline" }, app),
-      el(h, "p", { class: "standfirst" }, worstHealth === "quiet" ? `Every environment is healthy.` : `${worst.environment}: ${m.healthLine(worstHealth, open.filter((i) => i.environment === worst.environment && i.active && i.severity === "error").length).toLowerCase()}.`),
+      el(h, "p", { class: "standfirst" }, health(worst) === "quiet" ? "Every environment is healthy." : `${worst.environment}: ${m.healthLine(health(worst), open.filter((i) => i.environment === worst.environment && i.severity === "error").length).toLowerCase()}.`),
     ),
     el(h, "div", { class: ["env-cards", "wide"] }, ...envs.map((e) => EnvCard(h, snapshot, e, props, true))),
     el(
       h,
-      "div",
-      { class: "home-columns" },
+      "section",
+      { class: "home-block", attrs: { "data-differ": "" } },
+      el(h, "header", { class: "block-head" }, el(h, "h2", {}, "How the environments differ")),
       el(
         h,
-        "section",
-        { class: "home-block" },
-        el(h, "header", { class: "block-head" }, el(h, "h2", {}, `Open problems in ${app}`)),
-        open.length ? el(h, "ul", { class: "problem-lines" }, ...open.map((i) => ProblemLine(h, i, now, true))) : el(h, "p", { class: "quiet-note" }, "None."),
+        "table",
+        { class: "rollout" },
+        el(h, "thead", {}, el(h, "tr", {}, el(h, "th", {}, ""), ...envs.map((e) => el(h, "th", { attrs: { scope: "col" } }, e.environment)))),
+        el(
+          h,
+          "tbody",
+          {},
+          el(h, "tr", { class: "running" }, el(h, "th", { attrs: { scope: "row" } }, "Running"), ...envs.map((e) => el(h, "td", {}, el(h, "code", {}, [...snapshot.deploys].reverse().find((d) => d.app === app && d.environment === e.environment)?.revision.slice(0, 7) ?? "unknown")))),
+          ...commits.map((c) =>
+            el(h, "tr", { on: [h.Key(c.sha)] }, el(h, "th", { attrs: { scope: "row" } }, el(h, "code", {}, c.sha.slice(0, 7)), " ", c.subject), ...envs.map((e) => cell(c.deployedEnvs.includes(e.environment))))
+          ),
+        ),
       ),
+      commits.length === 0 && el(h, "p", { class: "quiet-note" }, "Commit watching is off for this app, so only the running revisions are shown."),
       el(
         h,
-        "section",
-        { class: "home-block" },
-        el(h, "header", { class: "block-head" }, el(h, "h2", {}, "Recent commits")),
-        commits.length
-          ? el(h, "ul", { class: "commit-list" }, ...commits.map((c) => el(h, "li", { on: [h.Key(c.sha)] }, el(h, "code", {}, c.sha.slice(0, 7)), el(h, "span", { class: "commit-subject" }, c.subject), el(h, "span", { class: "commit-where" }, c.deployedEnvs.length ? `in ${c.deployedEnvs.join(", ")}` : "not released"))))
-          : el(h, "p", { class: "quiet-note" }, "Commit watching is off for this app, or nothing landed recently."),
+        "div",
+        { class: "home-columns" },
+        el(
+          h,
+          "div",
+          {},
+          el(h, "h3", { class: "sub-title" }, "Problems seen in only one environment"),
+          onlyHere.length
+            ? el(h, "div", {}, ...onlyHere.map(({ e, xs }) => el(h, "div", { class: "only-here", on: [h.Key(e.environment)] }, el(h, "p", { class: "muted" }, `Only in ${e.environment}`), el(h, "ul", { class: "problem-lines" }, ...xs.map((i) => ProblemLine(h, i, now))))))
+            : el(h, "p", { class: "quiet-note" }, open.length ? "Every open problem appears in more than one environment." : "Nothing is open."),
+        ),
+        el(
+          h,
+          "div",
+          {},
+          el(h, "h3", { class: "sub-title" }, "What Overwatch cannot see"),
+          blind.length
+            ? el(h, "ul", { class: "plain-list" }, ...blind.map((e) => el(h, "li", { on: [h.Key(e.environment)] }, el(h, "a", { attrs: { href: hrefOf({ kind: "env", app, env: e.environment }) } }, e.environment), `: ${m.healthLine(health(e), 0)}.`)))
+            : el(h, "p", { class: "quiet-note" }, "Every environment is read in full."),
+        ),
       ),
     ),
   );

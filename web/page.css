@@ -181,6 +181,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .app-board-name { margin: 0 0 12px; font-size: var(--text-md); font-weight: 600; }
 .app-board-name a { text-decoration: none; }
 .app-board-name a:hover { color: var(--accent); }
+.page-head + .env-cards { margin-top: 28px; }
 .env-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
 .env-card {
   position: relative; min-width: 0; padding: 16px 18px 16px; border-radius: var(--radius-lg); background: var(--bg-elevated);
@@ -238,8 +239,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 /* ------------------------------------------------------------ a problem */
 .status-note { margin: 14px 0 0; padding: 10px 14px; max-width: 860px; border-radius: var(--radius-md); background: var(--bg-deck); color: var(--ink-secondary); overflow-wrap: anywhere; }
 .status-note.back { background: var(--accent-surface); color: var(--ink-primary); }
-.decide { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; margin: 22px 0 0; padding: 12px 0; border-top: 1px solid var(--border-hairline); border-bottom: 1px solid var(--border-hairline); }
-.decide-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.decide .suggestion { margin: 0; font-size: var(--text-md); line-height: 1.55; max-width: 70ch; overflow-wrap: anywhere; }
+.decide .decide-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.decide .put-away { padding-top: 12px; border-top: 1px solid var(--border-hairline); }
+.decide .put-away .muted { margin-right: 4px; font-size: var(--text-sm); }
 .btn {
   height: 34px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border-radius: var(--radius-md);
   border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--ink-primary); font-weight: 500; font-size: 0.875rem;
@@ -254,7 +257,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .more > summary::-webkit-details-marker { display: none; }
 .more > summary::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); opacity: 0.6; }
 .more-menu {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 4; min-width: 280px; padding: 6px; display: grid;
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 4; min-width: 280px; padding: 6px; display: grid;
   background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-sheet);
 }
 .menu-item { text-align: left; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; font-size: 0.875rem; }
@@ -686,3 +689,47 @@ body[data-link="down"] .groups, body[data-link="down"] .stage { opacity: 0.55; f
 .handoff-presets { margin-bottom: 10px; }
 .handoff-presets button { height: 30px; padding: 0 12px; font-size: var(--text-sm); color: var(--ink-secondary); }
 
+
+/* ------------------------------------------------------------ sheets: fields and buttons */
+.sheet-actions button {
+  height: 34px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--ink-primary); font-weight: 500; font-size: 0.875rem;
+}
+.sheet-actions button:hover:not(:disabled) { background: var(--bg-hover); }
+.sheet-actions button:disabled { opacity: 0.4; cursor: not-allowed; }
+.sheet textarea {
+  display: block; width: 100%; min-height: 220px; margin: 8px 0 6px; padding: 10px 12px; border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong); background: var(--bg-well); font: 400 0.8125rem/1.55 var(--font-mono); resize: vertical;
+}
+.sheet textarea:focus, .sheet select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-surface); }
+.brief-sheet { width: min(720px, calc(100vw - 32px)); }
+.brief-sheet label { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; color: var(--ink-muted); font-size: var(--text-sm); }
+.brief-sheet select { height: 32px; padding: 0 8px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--bg-elevated); color: var(--ink-primary); }
+.segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-md); overflow: hidden; }
+.segmented button { border: 0; background: transparent; padding: 0 12px; height: 30px; font-size: var(--text-sm); color: var(--ink-secondary); }
+.segmented button + button { border-left: 1px solid var(--border-hairline); }
+.segmented button:hover { background: var(--bg-hover); }
+.segmented button.active { background: var(--bg-selected); color: var(--ink-primary); font-weight: 600; }
+
+/* ------------------------------------------------------------ release caveat, in short, how environments differ */
+.env-card.caveat::before { background: var(--state-warn); }
+.env-card.caveat .health-word { color: var(--state-warn); }
+.env-card.caveat .dot, .nav-env.caveat .dot { background: var(--state-warn); }
+.nav-env.caveat .nav-env-word { color: var(--state-warn); }
+.short-list { margin: 0; display: grid; gap: 12px; max-width: 900px; }
+.short-list div { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border-hairline); }
+.short-list dt { font-weight: 600; font-size: 0.875rem; }
+.short-list dd { margin: 0; color: var(--ink-secondary); overflow-wrap: anywhere; }
+.app-page [data-differ] { margin-top: 44px; }
+.rollout { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 0.875rem; }
+.rollout th, .rollout td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border-hairline); }
+.rollout thead th { font-size: var(--text-sm); font-weight: 600; color: var(--ink-muted); }
+.rollout tbody th { font-weight: 400; overflow-wrap: anywhere; }
+.rollout tbody th code { color: var(--ink-muted); }
+.rollout td.in { color: var(--state-ok); }
+.rollout td.out { color: var(--ink-muted); }
+.rollout tr.running td code { color: var(--ink-primary); }
+.sub-title { margin: 0 0 8px; font-size: var(--text-sm); font-weight: 600; color: var(--ink-muted); }
+.only-here + .only-here { margin-top: 12px; }
+.only-here .muted { margin: 0 0 2px; font-size: 0.75rem; }
+.app-page .home-columns { margin-top: 28px; }

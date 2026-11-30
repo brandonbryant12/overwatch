@@ -74,7 +74,7 @@ export const view = defineView<Model, Message, Props>((model, props, h) => {
       h,
       "form",
       { attrs: { "data-sheet": props.kind }, on: [h.OnSubmit(Message.SubmittedSheet())] },
-      el(h, "h2", { attrs: { id: "sheet-title" } }, later ? "Later" : "Never"),
+      el(h, "h2", { attrs: { id: "sheet-title" } }, later ? "Put off until later" : "Mute"),
       el(h, "p", { class: "sheet-subject" }, props.title),
       ...(later
         ? [
@@ -114,7 +114,7 @@ export const view = defineView<Model, Message, Props>((model, props, h) => {
         "div",
         { class: "sheet-actions" },
         el(h, "button", { attrs: { type: "button", "data-close": "" }, on: [h.OnClick(Message.RequestedCloseDialog())] }, "Cancel ", el(h, "kbd", {}, "Esc")),
-        el(h, "button", { class: "primary", attrs: { type: "submit" } }, later ? "Later " : "Never ", el(h, "kbd", {}, "↵")),
+        el(h, "button", { class: "primary", attrs: { type: "submit" } }, later ? "Put off " : "Mute ", el(h, "kbd", {}, "↵")),
       ),
     ),
   );

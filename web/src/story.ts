@@ -206,3 +206,27 @@ export function standing(i: Incident, nowMs: number): string {
   const when = i.active ? `still happening, last ${m.ago(i.lastMs, nowMs)}` : `quiet since ${m.ago(i.lastMs, nowMs)}`;
   return `Seen ${count}, first ${m.ago(i.firstMs, nowMs)} · ${when}`;
 }
+
+const HANDLE = /\be_[A-Za-z0-9_-]{4,}…?/g;
+
+/**
+ * A search excerpt as words: a stored finding or claim can come back as JSON, cut short; show its sentences (strings
+ * with a space in them), not its syntax, and leave evidence handles out.
+ */
+export function readable(text: string): string {
+  const t = text.trim();
+  if (!/^[[{]/.test(t)) return t.replace(HANDLE, "").replace(/\s{2,}/g, " ").trim();
+  const words: Array<string> = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") {
+      if (/\s/.test(v.trim())) words.push(v.trim());
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v !== null && typeof v === "object") Object.values(v).forEach(walk);
+  };
+  try {
+    walk(JSON.parse(t));
+  } catch {
+    for (const m of t.matchAll(/"((?:[^"\\]|\\.){8,})"/g)) if (/\s/.test(m[1]!)) words.push(m[1]!.replace(/\\"/g, '"'));
+  }
+  return words.join(" · ").replace(HANDLE, "").replace(/\s{2,}/g, " ").trim();
+}

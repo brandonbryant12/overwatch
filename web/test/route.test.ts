@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseRoute, type Route, routeHash, routeOf, stateOf } from "../src/route.ts";
-import { conclusion, plainTitle, story, told } from "../src/story.ts";
+import { conclusion, plainTitle, readable, story, told } from "../src/story.ts";
 import type { Incident, ItemDetail } from "../src/domain/Overwatch.ts";
 
 test("every route survives its own address, names with slashes and spaces included", () => {
@@ -87,4 +87,10 @@ test("the timeline tells what was done in sentences and leaves bookkeeping out",
     "You asked: “Explain this sample”",
     "You put it off until it gets worse",
   ]);
+});
+
+test("a search excerpt shows its sentences, not stored JSON or evidence handles", () => {
+  assert.equal(readable('{"statement":"Every timeout follows the deploy","pieces":[{"handle":"e_d0c4ab110000","source":"pods"}]}'), "Every timeout follows the deploy");
+  assert.equal(readable('[{"statement":"The pool is too small for the order rate","pieces":[{"handle":"e_d0c0db…'), "The pool is too small for the order rate");
+  assert.equal(readable("ERROR checkout timeout e_d0c4ab11… seen twice"), "ERROR checkout timeout seen twice");
 });

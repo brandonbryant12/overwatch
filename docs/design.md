@@ -32,8 +32,9 @@ Code for all of it lives in `web/`: tokens in `web/tokens.css`, styles in `web/p
    into a reading column and a facts column; below 1100 px the facts move under the story.
 7. **The address is the place.** Every page has its own address, so links, reload, back and forward land where you
    were (see section 5).
-8. **Few buttons, plain verbs.** On a problem: Done, Later…, Mute… on the left; Prepare a fix (when allowed),
-   Investigate, Open in OpenCode and More on the right. Everything else is under More or on the keyboard.
+8. **Few buttons, plain verbs, next to the reason.** On a problem, *What to do* sits under *What is happening*: the
+   suggested next step, then Prepare a fix (when allowed), Investigate and Open in OpenCode, then "Or put it away:"
+   Done, Later…, Until worse, Mute…. Everything else is under More or on the keyboard.
 
 ## 2. Tokens
 
@@ -63,11 +64,11 @@ from `prefers-color-scheme`. Use the tokens; add no one-off colours.
 | Page | Address | What it shows |
 | --- | --- | --- |
 | Home | `#/` | The sentence about health; each app's environments as cards (health word, one line, running revision, worst open problems); What changed (since you caught up); Coming up (capacity, staging against production, recent commits) |
-| App | `#/apps/<app>` | The app's environments side by side, every open problem in it with its environment, recent commits |
+| App | `#/apps/<app>` | The app's environments side by side, then how they differ: the revision each runs and where each recent commit has landed, problems seen in only one environment, and what Overwatch cannot see |
 | Environment | `#/apps/<app>/<env>` | Health sentence and revision; open problems (and those you put away, folded); time left; staging against production; recent activity; sources, gauges, policy in words, recent reads |
 | Source | `#/sources/<id>` | Whether it is read, the repair command when it fails, its readings |
-| Problem | `#/problems/<id>` | Headline, standing line, "Logged as"; what to do; What is happening (summary, who it affects, suggested next step); How Overwatch knows (the latest verdict in words and every investigation); Fix (the change, how it was verified, the draft pull request); What has happened; Your questions; the evidence as a picture (folded). Facts, the last 24 hours, sources and your corrections on the side |
-| Investigation | `#/problems/<id>/investigations/<job>` | The conclusion and how it was reached; each agent's verdict, cause, claims with the evidence it cited, ruled out and not checked; the challenge; the rule that decides |
+| Problem | `#/problems/<id>` | Headline, standing line, "Logged as"; What is happening (summary, who it affects); What to do (the suggested next step beside the actions); How Overwatch knows (the latest verdict in words and every investigation); Fix (the change, how it was verified, the draft pull request); What has happened; Your questions; the evidence as a picture (folded). Facts, the last 24 hours, sources and your corrections on the side |
+| Investigation | `#/problems/<id>/investigations/<job>` | The conclusion and how it was reached; In short (why most agreed, each dissent, what the challenger found); each agent's verdict, cause, claims with the evidence it cited, ruled out and not checked; the challenge; the rule that decides |
 
 ## 5. The address
 
@@ -98,4 +99,4 @@ draw one.
 4. Keep the data attributes the acceptance suites read (`data-env`, `data-health`, `data-item-id`, `data-toggle`,
    `data-stage`, `data-focus-id`, `data-verdict`, `data-action`, `data-fix`, `data-publish`, `data-route`, …).
 5. Look at it: `node --experimental-strip-types --no-warnings test/real/screenshots.ts <dir>` renders the demo in dark,
-   light, phone width, stale and down, including a problem, an investigation and an app page in full.
+   light, stale and down, including a problem, an investigation and an app page in full. Phones are not a target.
