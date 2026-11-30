@@ -33,6 +33,17 @@ test("problems group by their words: numbers and IDs do not split them", () => {
   assert.equal(problem("WARN slow start")!.severity, "warn");
 });
 
+test("structured log messages define the problem and metadata does not split it", () => {
+  const log = (msg: string, requestId: string) => problem(JSON.stringify({ level: 50, requestId, msg }));
+  const denied = log('Payment rejected for "customer-1"', "request-a");
+  assert.equal(denied?.severity, "error");
+  assert.match(denied?.title ?? "", /Payment rejected/);
+  assert.equal(denied?.fingerprint, log('Payment rejected for "customer-2"', "request-b")?.fingerprint);
+  assert.notEqual(denied?.fingerprint, log("Database connection lost", "request-b")?.fingerprint);
+  assert.equal(problem(JSON.stringify({ severity: "info", message: "No error detected" })), null);
+  assert.match(problem("ERROR can't read user's checkout")?.title ?? "", /can't read user's checkout/);
+});
+
 test("a slice admits at most the occurrence limit and folds problems past 500 into one overflow", () => {
   fc.assert(
     fc.property(fc.integer({ min: 0, max: 520 }), fc.integer({ min: 1, max: 3 }), (distinct, each) => {

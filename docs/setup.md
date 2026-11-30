@@ -174,9 +174,16 @@ bin/overwatch doctor     # every dependency, each failure with its fix; exit 4 i
 bin/overwatch trial      # five seeded cases through your model; turns automation on only if it passes
 ```
 
-Both ask the running service. `doctor` also inspects the launchd job `dev.overwatch.service` and the PATH and
+Both use the running service when available. The CLI checks that the responding process matches the discovery
+record. `doctor` can also run offline after taking ownership of the database. It inspects the launchd job
+`dev.overwatch.service` and the PATH and
 proxy it runs with (`launchd`, `launchd.paths`, `launchd.proxy`); if one fails, run `install` again from a terminal
 that has them.
+
+The `cluster:<context>` check lists pods in one namespace per cluster. It confirms that the cluster answers that
+read. Use the Sources view to check coverage for events, workloads, and usage under each configured selector. If
+`deployed:<app>/<env>` reports an unknown revision, check that the selected Deployments agree on a commit-SHA image
+tag or a pod-template `overwatch.dev/revision` annotation.
 
 ## 6. Opt an app in to fix proposals (optional)
 

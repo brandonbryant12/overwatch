@@ -88,16 +88,17 @@ export const streamLogs = <E = never, R = never>(
       return space > 0 ? line(raw.slice(0, space), raw.slice(space + 1)) : Effect.void; }); });
 
 export interface Instance { readonly id: string; readonly previous: boolean }
-export interface Pod { readonly name: string; readonly uid: string; readonly containers: ReadonlyArray<{ readonly name: string; readonly instances: ReadonlyArray<Instance>; readonly memoryLimit: number | null; readonly restarts: number }>; readonly ready: boolean; readonly running: boolean }
+export interface Pod { readonly name: string; readonly uid: string; readonly owners: ReadonlyArray<typeof ObjectRef.Type>; readonly containers: ReadonlyArray<{ readonly name: string; readonly instances: ReadonlyArray<Instance>; readonly memoryLimit: number | null; readonly restarts: number }>; readonly ready: boolean; readonly running: boolean }
 
 /** kubectl's `{ items: [...] }`; text that is not JSON fails the decode. */
 const items = <T,>(item: Schema.Codec<T, unknown>) => {
-  const decode = Schema.decodeUnknownSync(Schema.fromJsonString(object({ items: field(list(item)) })));
-  return (stdout: string): ReadonlyArray<T> => decode(stdout).items ?? [];
+  const decode = Schema.decodeUnknownSync(Schema.fromJsonString(object({ items: field(Schema.Array(item)) })));
+  return (stdout: string) => decode(stdout).items;
 };
 
+const ObjectRef = object({ kind: text, name: text, uid: text, namespace: text });
 const PodItem = object({
-  metadata: field(object({ name: text, uid: text })),
+  metadata: field(object({ name: text, uid: text, ownerReferences: field(list(ObjectRef)) })),
   spec: field(object({ containers: field(list(object({ name: text, resources: field(object({ limits: field(object({ memory: text })) })) }))) })),
   status: field(object({ phase: unknown, conditions: field(list(object({ type: unknown, status: unknown }))), containerStatuses: field(list(object({ name: unknown, containerID: text, restartCount: unknown, lastState: field(object({ terminated: field(object({ containerID: text })) })) }))) })), });
 const decodePods = items(PodItem);
@@ -113,7 +114,7 @@ export function bytes(quantity: string): number | null {
 /** Pods with each container's current and previous instance, in UID order. Tolerant of missing fields. */
 export function parsePods(stdout: string): Pod[] {
   const pods: Pod[] = [];
-  for (const item of decodePods(stdout)) {
+  for (const item of decodePods(stdout) ?? []) {
     const name = item.metadata?.name, uid = item.metadata?.uid;
     if (!name || !uid || !NAME.test(name)) continue;
     const statuses = item.status?.containerStatuses ?? [];
@@ -130,13 +131,13 @@ export function parsePods(stdout: string): Pod[] {
         memoryLimit: limit ? bytes(limit) : null,
         restarts: count(s?.restartCount) ?? 0,}]; });
     const ready = (item.status?.conditions ?? []).some((c) => c.type === "Ready" && c.status === "True");
-    pods.push({ name, uid, containers, ready, running: item.status?.phase === "Running" });
+    pods.push({ name, uid, owners: item.metadata?.ownerReferences ?? [], containers, ready, running: item.status?.phase === "Running" });
   }
   return pods.sort((a, b) => (a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0));
 }
 
 const Workload = object({
-  metadata: field(object({ creationTimestamp: unknown })),
+  metadata: field(object({ name: text, uid: text, creationTimestamp: unknown })),
   spec: field(object({ template: field(object({ metadata: field(object({ annotations: field(object({ "overwatch.dev/revision": text })) })), spec: field(object({ containers: field(list(object({ image: field(Schema.String) }))) })) })) })), });
 const decodeWorkloads = items(Workload);
 
@@ -146,45 +147,42 @@ function revisionOf(item: typeof Workload.Type): string | null {
   const annotated = template?.metadata?.annotations?.["overwatch.dev/revision"];
   if (annotated) return annotated;
   for (const c of template?.spec?.containers ?? []) {
-    const tag = /[:@](?:sha256:)?([0-9a-f]{7,64})$/.exec(c.image ?? "")?.[1];
+    const tag = /:([0-9a-f]{7,64})$/i.exec(c.image?.split("@", 1)[0] ?? "")?.[1];
     if (tag) return tag;
   }
   return null;
 }
 
 /** The running revision: the pod template's `overwatch.dev/revision` annotation, else an image tag that is a SHA. */
-export function parseRevision(stdout: string): string | null {
-  for (const item of decodeWorkloads(stdout)) {
-    const revision = revisionOf(item);
-    if (revision) return revision;
-  }
-  return null;
+export function parseWorkloads(stdout: string) {
+  const deployments = decodeWorkloads(stdout), revisions = new Set(deployments?.map(revisionOf));
+  return { complete: deployments?.every((d) => d.spec?.template !== undefined) ?? false, deployments: deployments ?? [], revision: revisions.size === 1 ? [...revisions][0] ?? null : null };
 }
-
 /**
  * When a revision rolled out, by the provider: the creation time of the replica set whose pod template carries that
  * revision (`get replicasets`), else the deployment's Progressing condition when it names the new replica set. Null
  * when the cluster does not say: the caller then knows only the interval between two observations.
  */
 export function parseRollout(stdout: string, revision: string): number | null {
-  const known = decodeWorkloads(stdout) .filter((item) => revisionOf(item) === revision) .map((item) => time(item.metadata?.creationTimestamp))
+  const known = (decodeWorkloads(stdout) ?? []).filter((item) => revisionOf(item) === revision).map((item) => time(item.metadata?.creationTimestamp))
     .filter((t): t is ProviderTime => t !== null);
   return known.length ? Math.max(...known) : null;
 }
 
-export interface KubeEvent { readonly uid: string; readonly count: number; readonly reason: string; readonly message: string; readonly type: string; readonly at: number | null }
+export interface KubeEvent { readonly uid: string; readonly count: number; readonly reason: string; readonly message: string; readonly type: string; readonly first: number | null; readonly at: number | null; readonly subject?: typeof ObjectRef.Type | undefined }
 
-const EventItem = object({ metadata: field(object({ uid: text })), series: field(object({ count: unknown, lastObservedTime: unknown })), count: unknown, deprecatedCount: unknown, lastTimestamp: unknown, eventTime: unknown, firstTimestamp: unknown, reason: text, message: field(Schema.String), type: text });
+const EventItem = object({ metadata: field(object({ uid: text })), series: field(object({ count: unknown, lastObservedTime: unknown })), involvedObject: field(ObjectRef), regarding: field(ObjectRef), count: unknown, deprecatedCount: unknown, lastTimestamp: unknown, deprecatedLastTimestamp: unknown, eventTime: unknown, firstTimestamp: unknown, deprecatedFirstTimestamp: unknown, reason: text, message: field(Schema.String), note: field(Schema.String), type: text });
 const decodeEvents = items(EventItem);
 
 export function parseEvents(stdout: string): KubeEvent[] {
-  return decodeEvents(stdout).flatMap((e) => {
+  return (decodeEvents(stdout) ?? []).flatMap((e) => {
     const uid = e.metadata?.uid;
     if (!uid) return [];
     // An EventSeries carries its cumulative count in series.count; the legacy field stays at the first value.
     const n = Math.max(count(e.series?.count) ?? 0, count(e.count) ?? 0, count(e.deprecatedCount) ?? 0, 1);
-    const at = time(e.series?.lastObservedTime) ?? time(e.lastTimestamp) ?? time(e.eventTime) ?? time(e.firstTimestamp);
-    return [{ uid, count: n, reason: e.reason ?? "Event", message: e.message ?? "", type: e.type ?? "Normal", at }]; });
+    const first = time(e.eventTime) ?? time(e.firstTimestamp) ?? time(e.deprecatedFirstTimestamp);
+    const at = time(e.series?.lastObservedTime) ?? time(e.lastTimestamp) ?? time(e.deprecatedLastTimestamp) ?? (n === 1 ? first : null);
+    return [{ uid, count: n, reason: e.reason ?? "Event", message: e.message ?? e.note ?? "", type: e.type ?? "Normal", first, at, subject: e.regarding ?? e.involvedObject }]; });
 }
 
 /** `kubectl top pod --containers --no-headers`: pod, container, cpu, memory. */

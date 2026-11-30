@@ -85,14 +85,15 @@ export const snapshot = Effect.fn("snapshot")(function* (collector: CollectorVie
   )).map((c) => ({ source: c.source, reading: c.reading, fromMs: c.from_ms, toMs: c.to_ms, state: c.state, missed: c.missed }));
 
   return {
-    version: 2, seq: yield* store.seq, atMs: now, live, paused: collector?.paused ?? null,
+    version: 2, seq: yield* store.seq, atMs: now, live, pid: live ? process.pid : null, paused: collector?.paused ?? null,
     pausedFix: collector?.paused === "disk"
       ? `Free disk space (collection needs ${LIMITS.freeFloorBytes / 1024 ** 2} MiB free) or move dataDir to a larger disk; the database is kept under ${LIMITS.databaseBudgetBytes / 1024 ** 3} GiB by dropping old history, never evidence a finding cites`
       : null,
     automation: (yield* store.meta(approvalKey(config))) === "on",
     environments, sources, incidents: yield* incidentRows, inbox: yield* inbox, coverage,
     metrics: (yield* store.all<{ source: string; name: string; value: number; at_ms: number; breach: number }>("SELECT * FROM metrics ORDER BY source, name")).map((m) => ({ source: m.source, name: m.name, value: m.value, atMs: m.at_ms, breach: m.breach === 1 })),
-    deploys: yield* store.all("SELECT app, environment, revision, previous, seq FROM deploys ORDER BY seq"),
+    deploys: yield* store.all(`SELECT d.app, d.environment, d.revision, d.previous, d.seq, coalesce(r.by_ms, e.at_ms) AS atMs
+      FROM deploys d LEFT JOIN rollouts r ON r.seq = d.seq LEFT JOIN events e ON e.seq = d.seq ORDER BY d.seq`),
     outlook: { forecasts: yield* forecasts, comparisons: yield* comparisons, commits: yield* commits },
     causes, fixes: yield* latestFixes,
     // Real work at the top; the trial's calibration work in its own namespace.

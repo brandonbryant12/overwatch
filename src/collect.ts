@@ -18,13 +18,13 @@ import { FetchHttpClient, HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import { AppConfig, DEFAULT_WORDS, LIMITS, policyFor, type Source, type Words } from "./config.ts";
 import { clock } from "./clock.ts";
-import { kubectl, parseEvents, parsePods, parseRevision, parseRollout, parseTop, streamLogs, type Pod, type Target } from "./kube.ts";
+import { kubectl, parseEvents, parsePods, parseRollout, parseTop, parseWorkloads, streamLogs, type KubeEvent, type Pod, type Target } from "./kube.ts";
 import * as datadog from "./datadog.ts";
 import { backoff, classify, fixFor, SourceFailure, type FailureKind } from "./failures.ts";
 import { clean, errorText } from "./redact.ts";
 import { Full, Store, type Clean, type Writer } from "./store.ts";
-import { answered, sample, sha, time, UNMEASURED, type ProviderTime, type Sample } from "./parse.ts";
-import { afterChange, afterDeploy, announce, groupNow, hourly } from "./inbox.ts";
+import { answered, parseJson, sample, sha, sDecode, sObj, sText, sUnknown, time, UNMEASURED, type ProviderTime, type Sample } from "./parse.ts";
+import { afterChange, afterDeploy, announce, groupNow, HOUR, hourly } from "./inbox.ts";
 import { queueInvestigation } from "./agents.ts";
 import { approvalKey } from "./trial.ts";
 import type { CollectorView } from "./snapshot.ts";
@@ -40,6 +40,8 @@ export const within = (s: Span, at: number) => at >= s.from && at < s.to;
 const matchers = new WeakMap<Words, { error: RegExp | null; warn: RegExp | null }>();
 const wordsRe = (list: ReadonlyArray<string>) =>
   list.length ? new RegExp(`(?<![\\p{L}\\p{N}_])(${list.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})(?![\\p{L}\\p{N}_])`, "iu") : null;
+const structuredLog = sDecode(sObj({ msg: sText, message: sText, level: sUnknown, severity: sText }));
+const logSeverity = (level: string) => /^(?:[56]0|error|fatal|panic|critical|emergency|alert)$/i.test(level) ? "error" : /^(?:40|warn(?:ing)?)$/i.test(level) ? "warn" : undefined;
 
 /**
  * Lines that are problems, how bad, and what groups them: numbers, IDs, quoted values and times do not. The app's
@@ -47,6 +49,13 @@ const wordsRe = (list: ReadonlyArray<string>) =>
  * the words.
  */
 export function problem(text: string, words: Words = DEFAULT_WORDS, given?: "error" | "warn"): { fingerprint: string; title: string; severity: "error" | "warn" } | null {
+  if (text.trimStart().startsWith("{")) {
+    const entry = structuredLog(parseJson(text)), message = entry?.message ?? entry?.msg;
+    const level = typeof entry?.level === "string" || typeof entry?.level === "number" ? String(entry.level) : entry?.severity ?? "";
+    if (message) text = message;
+    if (!given && /^(?:[123]0|trace|debug|info|notice)$/i.test(level)) return null;
+    given ??= logSeverity(level);
+  }
   let re = matchers.get(words);
   if (!re) matchers.set(words, (re = { error: wordsRe(words.error), warn: wordsRe(words.warn) }));
   const severity = given ?? (re.error?.test(text) ? "error" : re.warn?.test(text) ? "warn" : null);
@@ -55,7 +64,7 @@ export function problem(text: string, words: Words = DEFAULT_WORDS, given?: "err
     .replace(/\d{4}-\d{2}-\d{2}[T ][\d:.,]+(Z|[+-]\d{2}:?\d{2})?/g, "<ts>")
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<id>")
     .replace(/\b(0x)?[0-9a-f]{12,}\b/gi, "<id>")
-    .replace(/"[^"]{0,200}"|'[^']{0,200}'/g, "<str>")
+    .replace(/"(?:\\.|[^"\\]){0,200}"|(?<![\p{L}\p{N}])'(?:\\.|[^'\\]){0,200}'(?![\p{L}\p{N}])/gu, (quoted, _, line: string) => quoted === line ? quoted.slice(1, -1) : "<str>")
     .replace(/\d+(\.\d+)?/g, "<n>")
     .replace(/\s+/g, " ")
     .trim()
@@ -105,7 +114,7 @@ export function hysteresis(rule: { over: number; samples: number }, state: Hyste
 export class Slice {
   readonly admitted: Array<{ key: string; stream: string; at: number; bucket: string; text: string }> = [];
   readonly buckets = new Map<string, Bucket>();
-  readonly baselines: Array<{ key: string; count: number; bucket: string }> = [];
+  readonly baselines: Array<{ key: string; count: number; bucket: string; event: Pick<KubeEvent, "first" | "at"> | undefined }> = [];
   /** State kept beside the counts (whether a monitor is alerting), never counted itself. */
   readonly marks: Array<{ key: string; count: number }> = [];
   readonly readings = new Map<string, Reading>();
@@ -133,8 +142,12 @@ export class Slice {
 
   /** The problem's bucket; past the distinct-problem limit, the overflow one. */
   bucket(fingerprint: string, title: string, severity: Severity, reading: string): string {
-    if (this.buckets.has(fingerprint)) return fingerprint;
-    const distinct = [...this.buckets.keys()].filter((k) => k !== "overflow").length;
+    const existing = this.buckets.get(fingerprint);
+    if (existing) {
+      if (severity === "error" || (severity === "warn" && existing.severity === "info")) existing.severity = severity;
+      return fingerprint;
+    }
+    const distinct = this.buckets.size - Number(this.buckets.has("overflow"));
     if (distinct < LIMITS.problemsPerSlice) {
       this.buckets.set(fingerprint, { title, severity, reading, inexact: false, seen: false });
       return fingerprint;
@@ -169,10 +182,10 @@ export class Slice {
    * A cumulative counter (a Kubernetes event's count, a monitor's state): only its increase since the stored baseline
    * counts. `present` says the problem is still there now even if the counter did not move.
    */
-  counter(key: string, count: number, fingerprint: string, title: string, severity: Severity, reading: string, present = false) {
+  counter(key: string, count: number, fingerprint: string, title: string, severity: Severity, reading: string, present = false, event?: Pick<KubeEvent, "first" | "at">) {
     const bucket = this.bucket(fingerprint, title, severity, reading);
     if (present) this.buckets.get(bucket)!.seen = true;
-    this.baselines.push({ key, count, bucket });
+    this.baselines.push({ key, count, bucket, event });
   }
 
   get capped() {
@@ -395,23 +408,16 @@ const make = Effect.gen(function* () {
    * memory sample is measured only when every container with a limit was measured: one pod cannot speak for another.
    */
   const present = Effect.fnUntraced(function* (t: Target, source: Source, s: Slice, listed: ReadonlyArray<Pod>, now: number) {
-    if (source.readings.includes("events")) {
-      const r = yield* kubectl(t, "get", ["events", "-o", "json"]);
-      if (r.code !== 0) yield* refusedReading(s, "events", r.stderr);
-      else {
-        for (const e of parseEvents(r.stdout)) {
-          if (e.type !== "Warning") continue;
-          const p = problem(`WARN ${e.reason}: ${e.message}`, source.words, "warn")!;
-          s.counter(sha("k8s-event", source.id, t.context, t.namespace, e.uid), e.count, `event:${e.reason}:${p.fingerprint}`, `${clean(e.reason, 200)}: ${p.title.replace(/^WARN [^:]*: /, "")}`, "warn", "events");
-        }
-        s.readings.set("events", observe(true, answered(now)));
-      }}
+    let deployments: ReturnType<typeof parseWorkloads>["deployments"] = [];
     if (source.readings.includes("workloads")) {
       const r = yield* kubectl(t, "get", ["deployments", "-l", source.selector!, "-o", "json"]);
       if (r.code !== 0) yield* refusedReading(s, "workloads", r.stderr);
       else {
-        s.revision = parseRevision(r.stdout);
-        s.readings.set("workloads", observe(!!s.revision, answered(now)));
+        const workload = parseWorkloads(r.stdout);
+        deployments = workload.deployments;
+        s.revision = workload.revision;
+        s.readings.set("workloads", observe(workload.complete, answered(now)));
+        s.readings.set("revision", observe(s.revision !== null, answered(now)));
         // A new revision: ask the cluster when it rolled out (get replicasets, read-only). Never first-seen time.
         const last = yield* store.get<{ revision: string }>("SELECT revision FROM deploys WHERE app = ? AND environment = ? ORDER BY seq DESC LIMIT 1", source.app, source.environment);
         if (s.revision && last && last.revision !== s.revision) {
@@ -420,6 +426,22 @@ const make = Effect.gen(function* () {
         }}
       s.metrics.push({ name: NOT_READY, reading: "workloads", sample: sample(listed.filter((p) => !p.ready).length), at: answered(now) });
     }
+    if (source.readings.includes("events")) {
+      const r = yield* kubectl(t, "get", ["events", "-o", "json"]);
+      if (r.code !== 0) yield* refusedReading(s, "events", r.stderr);
+      else {
+        const subjects = [...listed.flatMap((p) => [{ kind: "Pod", name: p.name, uid: p.uid }, ...p.owners]),
+          ...deployments.map((d) => ({ kind: "Deployment", name: d.metadata?.name, uid: d.metadata?.uid }))];
+        const members = new Set(subjects.flatMap(({ kind, name, uid }) => [`${kind}:uid:${uid ?? ""}`, `${kind}:name:${name ?? ""}`]));
+        for (const e of parseEvents(r.stdout)) {
+          if (e.type !== "Warning" || (e.at !== null && e.at >= now)) continue;
+          const ref = e.subject;
+          if (ref && ((ref.namespace && ref.namespace !== t.namespace) || !(ref.uid || ref.name) || !members.has(ref.uid ? `${ref.kind}:uid:${ref.uid}` : `${ref.kind}:name:${ref.name}`))) continue;
+          const p = problem(`WARN ${e.reason}: ${e.message}`, source.words, "warn")!;
+          s.counter(sha("k8s-event", source.id, t.context, t.namespace, e.uid), e.count, `event:${e.reason}:${p.fingerprint}`, `${clean(e.reason, 200)}: ${p.title.replace(/^WARN [^:]*: /, "")}`, "warn", "events", false, e);
+        }
+        s.readings.set("events", observe(true, answered(now)));
+      }}
     if (source.readings.includes("usage")) {
       const r = yield* kubectl(t, "top", ["pod", "-l", source.selector!, "--containers", "--no-headers"]);
       let worst: number | null = null;
@@ -447,7 +469,7 @@ const make = Effect.gen(function* () {
           const recognised = yield* datadog.searchLogs(source, s.span.from, s.span.to, (log) => {
             if (log.at === null || log.id === null) return Effect.sync(() => void (unplaced = true)); // cannot be placed or counted once
             const given = /^(error|critical|emergency|alert)$/i.test(log.status) ? "error" : /^warn/i.test(log.status) ? "warn" : undefined;
-            const p = problem(given === "error" ? `ERROR ${log.message}` : given === "warn" ? `WARN ${log.message}` : log.message, source.words, given);
+            const p = problem(!given || log.message.trimStart().startsWith("{") ? log.message : `${given.toUpperCase()} ${log.message}`, source.words, given);
             return p ? s.add(sha("dd", source.baseUrl, source.id, log.id), source.id, log.at, p.fingerprint, p.title.replace(/^(ERROR|WARN) (?=ERROR|WARN)/, ""), p.severity, "logs", log.message) : Effect.void; });
           s.readings.set("logs", s.capped ? { state: "capped", missed: s.fresh - LIMITS.occurrencesPerSlice, observedMs: answered(end) } : observe(recognised && !unplaced, answered(end)));
         }
@@ -460,7 +482,7 @@ const make = Effect.gen(function* () {
             const severity = span.durationMs >= sp.slowMs || /^err/i.test(span.status) ? "error" : "warn";
             const svc = clean(span.service, 60), norm = problem(span.resource, source.words, severity)?.title ?? clean(span.resource, 120);
             const line = `SLOW ${Math.round(span.durationMs)}ms ${svc} ${clean(span.resource, 200)}${span.traceId ? ` trace=${clean(span.traceId, 64)}` : ""}`;
-            return s.add(sha("dd-span", source.baseUrl, source.id, span.id), source.id, span.at, `span:${svc}:${norm}`, `SLOW ${svc} ${norm} (>= ${sp.slowMs}ms)`, severity, "spans", line); });
+            return s.add(sha("dd-span", source.baseUrl, source.id, span.id), source.id, span.at, `span:${svc}:${norm}`, `SLOW ${svc} ${norm} (>= ${floorMs}ms)`, severity, "spans", line); });
           s.readings.set("spans", s.capped ? { state: "capped", missed: s.fresh - LIMITS.occurrencesPerSlice, observedMs: answered(end) } : observe(recognised && !unplaced, answered(end)));
         }
         if (end === w.now && source.readings.includes("monitors")) {
@@ -531,7 +553,12 @@ const make = Effect.gen(function* () {
           const before = (yield* store.get<{ count: number }>("SELECT count FROM baselines WHERE key = ?", b.key))?.count ?? 0;
           if (b.count > before) {
             counts.set(b.bucket, (counts.get(b.bucket) ?? 0) + (b.count - before));
-            yield* hourly(w, incidentId(source, b.bucket), now, b.count - before);
+            // A series gives its lifetime total, never the times of every occurrence in it.
+            if (!b.event) yield* hourly(w, incidentId(source, b.bucket), now, b.count - before);
+            else if (b.event.at !== null) {
+              const sameHour = b.event.first !== null && b.event.first <= b.event.at && Math.floor(b.event.first / HOUR) === Math.floor(b.event.at / HOUR);
+              yield* hourly(w, incidentId(source, b.bucket), b.event.at, sameHour ? b.count - before : 1);
+            }
           }
           yield* w.run(
             "INSERT INTO baselines (key, source, count, seen_ms) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET count = max(count, excluded.count), seen_ms = excluded.seen_ms",
@@ -567,7 +594,7 @@ const make = Effect.gen(function* () {
         }
         if (gap) yield* w.run("UPDATE incidents SET exact = 0 WHERE source = ? AND active = 1 AND reading <> 'gauge'", source.id as Clean);
         if (s.capped) yield* w.run("INSERT OR REPLACE INTO saturated (source, reading, from_ms, to_ms) VALUES (?, 'logs', ?, ?)", source.id as Clean, s.span.from, s.span.to);
-        const lastSeen = (yield* store.get<{ ok_ms: number | null }>("SELECT ok_ms FROM readings WHERE source = ? AND reading = 'workloads'", source.id))?.ok_ms ?? null;
+        const lastSeen = s.revision ? (yield* store.get<{ ok_ms: number | null }>("SELECT ok_ms FROM readings WHERE source = ? AND reading IN ('revision', 'workloads') ORDER BY reading LIMIT 1", source.id))?.ok_ms ?? null : null;
         for (const [reading, r] of s.readings) {
           yield* w.run("INSERT INTO coverage (seq, source, reading, from_ms, to_ms, state, missed) VALUES (?, ?, ?, ?, ?, ?, ?)", seq, source.id as Clean, reading as Clean, s.span.from, s.span.to, r.state as Clean, r.missed);
           yield* w.run(
@@ -575,7 +602,7 @@ const make = Effect.gen(function* () {
              ON CONFLICT (source, reading) DO UPDATE SET state = excluded.state, at_ms = excluded.at_ms, ok_ms = coalesce(excluded.ok_ms, ok_ms)`,
             // Both times are the provider's: when it observed (or, failed, when it last refused). Nothing records the
             // time Overwatch asked, so no consumer can take that for freshness.
-            source.id as Clean, reading as Clean, r.state as Clean, r.state === "failed" ? now : Math.min(now, r.observedMs), r.state === "failed" ? null : Math.min(now, r.observedMs));
+            source.id as Clean, reading as Clean, r.state as Clean, r.state === "failed" ? now : Math.min(now, r.observedMs), r.state === "failed" || (reading === "revision" && r.state !== "ok") ? null : Math.min(now, r.observedMs));
           if (r.state !== "failed") okMono.set(`${source.id}|${reading}`, clock.mono() - Math.max(0, now - r.observedMs));
         }
         if (last) yield* interval(w, source, s.readings, s.metrics, touched, last.ordinary, seq, now);

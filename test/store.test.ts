@@ -3,8 +3,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Effect, Exit } from "effect";
 import { Store, type Clean, type StoreShape } from "../src/store.ts";
 import { run, withStore } from "./effect.ts";
@@ -26,6 +29,19 @@ test("a second process cannot own the database while the first does", async () =
     ),
   );
   await run(withStore(d, () => Effect.void));
+});
+
+test("status ignores a discovery port now serving a different Overwatch process", async (t) => {
+  const dataDir = dir(), config = join(dataDir, "config.json");
+  const server = createServer((_request, response) => response.setHeader("content-type", "application/json").end(JSON.stringify({ version: 2, live: true, pid: process.pid, seq: 100 })));
+  t.after(() => server.close());
+  const port = await new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port)));
+  writeFileSync(join(dataDir, "service.json"), JSON.stringify({ url: `http://127.0.0.1:${port}`, pid: process.pid + 1, version: 2 }));
+  writeFileSync(config, JSON.stringify({ version: 2, dataDir, apps: {}, watchers: [] }));
+  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, ["--no-warnings", main, "status", "--json", "--config", config]);
+  const status = JSON.parse(stdout);
+  assert.deepEqual([status.live, status.seq], [false, 0]);
 });
 
 test("events are append-only and the writer cleans every string it is given", async () => {
@@ -108,6 +124,24 @@ test("a backup restores to the same rows and sequence; a rejected one leaves the
       }),
     ),
   );
+});
+
+test("a live backup reports the sequence stored in the copy during concurrent writes", async () => {
+  const d = dir();
+  await run(withStore(d, (store) => Effect.gen(function* () {
+    const write = store.tx((w) => Effect.andThen(Effect.yieldNow, w.event("slice", null, {})));
+    const copies = Effect.forEach(Array.from({ length: 12 }, (_, i) => join(d, `copy-${i}.sqlite`)), store.backup);
+    const writes = write.pipe(Effect.repeat({ times: 30 }));
+    const [backups] = yield* Effect.all([copies, writes, writes], { concurrency: 3 });
+    for (const { file, seq } of backups) {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        assert.equal(seq, db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'events'").get()?.seq ?? 0);
+      } finally {
+        db.close();
+      }
+    }
+  })));
 });
 
 test("a file from an earlier build of version 1 gains the columns added since, with their defaults", async () => {

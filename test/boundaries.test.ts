@@ -9,9 +9,12 @@ import assert from "node:assert/strict";
 import fc from "fast-check";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { Effect, Exit, Layer, ManagedRuntime } from "effect";
+import { Effect, Exit, Fiber, Layer, ManagedRuntime } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { TestClock } from "effect/testing";
 import { Collector, endpoint, IDENTITY } from "../src/collect.ts";
 import { AppConfig, parseConfig, type Source } from "../src/config.ts";
+import { validate } from "../src/datadog.ts";
 import { keyed } from "../src/inbox.ts";
 import { Store, type Clean, type Writer } from "../src/store.ts";
 import { clock } from "../src/clock.ts";
@@ -20,9 +23,11 @@ import { Platform, run, withStore } from "./effect.ts";
 
 // A Datadog that answers whatever the property puts in `reply`.
 const reply: { monitors: unknown; logs: unknown; query: unknown } = { monitors: [], logs: { data: [] }, query: { series: [] } };
+let pageReply: ((path: string) => unknown) | undefined;
 const server = createServer((req, res) => {
   const path = req.url ?? "";
-  const body = path.startsWith("/api/v1/monitor") ? reply.monitors : path.startsWith("/api/v2/logs") ? reply.logs : reply.query;
+  const body = (path.startsWith("/api/v2/") ? pageReply?.(path) : undefined)
+    ?? (path.startsWith("/api/v1/monitor") ? reply.monitors : path.startsWith("/api/v2/logs") ? reply.logs : reply.query);
   req.resume();
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
 });
@@ -35,7 +40,7 @@ function rig(readings: string[]) {
   const dataDir = scratch("ow-boundary-");
   const config = parseConfig({
     version: 2, dataDir,
-    apps: { shop: { checkout: "/tmp", environments: { prod: { sources: { dd: { type: "datadog", baseUrl: base, apiKey: "env:OW_TEST_DD_A", appKey: "env:OW_TEST_DD_B", query: "service:shop", metric: "avg:shop.errors{*}", readings } } } } } },
+    apps: { shop: { checkout: "/tmp", environments: { prod: { sources: { dd: { type: "datadog", baseUrl: base, apiKey: "env:OW_TEST_DD_A", appKey: "env:OW_TEST_DD_B", query: "service:shop", metric: "avg:shop.errors{*}", readings, ...(readings.includes("spans") ? { spans: { slowMs: 500 } } : {}) } } } } } },
     watchers: [{ app: "shop", environment: "prod", every: "1m" }],
   }, join(dataDir, "c.json"));
   // The database, the configuration and a collector over them, alive until close().
@@ -45,6 +50,7 @@ function rig(readings: string[]) {
   clock.set(now, mono);
   const ready = go(Collector.use((c) => c.setSpace({ freeBytes: 1024 ** 4, dbBytes: 0 })));
   return {
+    source: config.sources[0]!,
     get now() { return now; },
     async step() {
       await ready;
@@ -55,11 +61,65 @@ function rig(readings: string[]) {
     reading: (r: string) => go(Store.use((s) => s.get<{ state: string; ok_ms: number | null }>("SELECT state, ok_ms FROM readings WHERE reading = ?", r))),
     readingAt: () => go(Store.use((s) => s.get<{ at_ms: number }>("SELECT at_ms FROM readings"))),
     count: () => go(Store.use((s) => s.get<{ n: number }>("SELECT coalesce(sum(count), 0) AS n FROM incidents"))).then((r) => r!.n),
-    close: () => runtime.dispose(),
+    async close() {
+      await ready;
+      await runtime.dispose();
+    },
   };
 }
 const recognisedMonitors = (v: unknown) =>
   Array.isArray(v) && v.every((m) => m && typeof m === "object" && ["string", "number"].includes(typeof (m as Record<string, unknown>).id) && typeof (m as Record<string, unknown>).overall_state === "string");
+
+test("Datadog cursor cycles mark logs and spans incomplete after the last useful page", async () => {
+  const r = rig(["logs", "spans"]);
+  const requests = { logs: 0, spans: 0 };
+  const timestamp = r.now + 59_000;
+  pageReply = (path) => {
+    const reading = path.startsWith("/api/v2/logs") ? "logs" : "spans";
+    const n = ++requests[reading];
+    const after = ["a", "b", "a"][n - 1];
+    const attributes = reading === "logs"
+      ? { timestamp, message: "ERROR broken", status: "error" }
+      : { timestamp, service: "shop", resource_name: "/checkout", duration: 900_000_000 };
+    return { data: n <= 3 ? [{ id: `${reading}-${n}`, attributes }] : [], meta: { page: after ? { after } : {} } };
+  };
+  try {
+    await r.step();
+    assert.deepEqual(requests, { logs: 3, spans: 3 });
+    assert.equal((await r.reading("logs"))?.state, "gap");
+    assert.equal((await r.reading("spans"))?.state, "gap");
+    assert.equal(await r.count(), 6);
+  } finally {
+    pageReply = undefined;
+    await r.close();
+  }
+});
+
+test("a Datadog response with headers but a stalled body reaches its deadline and aborts", async () => {
+  const r = rig(["logs"]);
+  let aborted = false;
+  const client = HttpClient.make((request, _url, signal) => Effect.sync(() => {
+    const body = new ReadableStream({ start(controller) {
+      signal.addEventListener("abort", () => {
+        aborted = true;
+        controller.error(signal.reason);
+      }, { once: true });
+    } });
+    return HttpClientResponse.fromWeb(request, new Response(body));
+  }));
+  try {
+    const failure = await run(Effect.gen(function* () {
+      const call = yield* validate(r.source).pipe(Effect.timeout("61 seconds"), Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("61 seconds");
+      return yield* Fiber.join(call);
+    }).pipe(Effect.provideService(HttpClient.HttpClient, client), Effect.provide(TestClock.layer())));
+    assert.ok(failure._tag === "HttpFailure", `unexpected failure: ${failure._tag}`);
+    assert.equal(failure.status, 0);
+    assert.equal(aborted, true);
+  } finally {
+    await r.close();
+  }
+});
 
 test("class: a reading is complete only when the adapter recognised the reply; anything else is a gap", async () => {
   const seen = { ok: 0, gap: 0 };

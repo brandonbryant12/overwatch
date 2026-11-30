@@ -414,6 +414,7 @@ export interface WhatsNewSnapshot {
     readonly revision: string;
     readonly previous?: string | null | undefined;
     readonly seq: number;
+    readonly atMs?: number | null | undefined;
   }>;
   readonly outlook?: {
     readonly commits?: ReadonlyArray<{
@@ -504,10 +505,9 @@ export function whatsNew(
   if (newItems.length > 0) rawGroups.push({ kind: "new", label: "New problems", items: newItems });
 
   // 4. Commits & deploys
-  const allCommits = snapshot.outlook?.commits ?? [];
-  const changeItems: Array<WhatsNewItem> = allCommits.length > 0
-    ? [...allCommits]
-      .filter((c) => c.committedAt > sinceAtMs)
+  const recentCommits = (snapshot.outlook?.commits ?? []).filter((c) => c.committedAt > sinceAtMs);
+  const representedDeploys = new Set(recentCommits.flatMap((c) => c.deployedEnvs.map((env) => `${c.app}/${env}/${c.sha}`)));
+  const commitItems: Array<WhatsNewItem> = recentCommits
       .sort((a, b) => b.committedAt - a.committedAt)
       .map((c) => {
         const targetEnv = c.deployedEnvs[0] ?? snapshot.environments.find((e) => e.app === c.app)?.environment ?? "prod";
@@ -520,9 +520,9 @@ export function whatsNew(
           badge: c.deployedEnvs.length > 0 ? c.deployedEnvs.join(", ") : "unreleased",
           tone: c.deployedEnvs.length > 0 ? "ok" : "warn",
         };
-      })
-    : [...snapshot.deploys]
-      .filter((d) => d.seq > sinceSeq)
+      });
+  const deployItems: Array<WhatsNewItem> = snapshot.deploys
+      .filter((d) => d.seq > sinceSeq && (!use24h || d.atMs == null || d.atMs >= sinceAtMs) && !representedDeploys.has(`${d.app}/${d.environment}/${d.revision}`))
       .sort((a, b) => b.seq - a.seq)
       .map((d) => ({
         id: `deploy:${d.app}:${d.environment}:${d.seq}`,
@@ -533,7 +533,11 @@ export function whatsNew(
         badge: "deploy",
         tone: "neutral",
       }));
-  if (changeItems.length > 0) rawGroups.push({ kind: "change", label: allCommits.length > 0 ? "Commits" : "Deploys", items: changeItems });
+  if (commitItems.length || deployItems.length) rawGroups.push({
+    kind: "change",
+    label: commitItems.length ? (deployItems.length ? "Commits and deploys" : "Commits") : "Deploys",
+    items: [...deployItems, ...commitItems],
+  });
 
   // 5. Quieted
   const quietedItems: Array<WhatsNewItem> = snapshot.incidents

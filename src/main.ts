@@ -39,7 +39,7 @@ const config = Effect.gen(function* () {
   const path = yield* Path.Path;
   return yield* loadConfig(path.resolve(Option.getOrElse(flags.config, defaultConfigFile))).pipe(Effect.mapError((e) => cliExit(2, "invalid_config", e.message))); });
 
-const Status = Schema.Struct({ version: Schema.optional(Schema.Number) });
+const Status = Schema.Struct({ version: Schema.Literal(2), live: Schema.Literal(true), pid: Schema.Number });
 /** The running service, if its discovery record points at one that answers. A dead address proves nothing. */
 const live = Effect.fn("live")(function* (c: Config) {
   const found = yield* readDiscovery(c.dataDir);
@@ -48,7 +48,7 @@ const live = Effect.fn("live")(function* (c: Config) {
   return yield* client.get(`${found.url}/v2/status`).pipe(
     Effect.flatMap(HttpClientResponse.filterStatusOk),
     Effect.flatMap(HttpClientResponse.schemaBodyJson(Status)),
-    Effect.map((s) => (s.version === 2 ? found.url : null)),
+    Effect.map((s) => (s.pid === found.pid ? found.url : null)),
     Effect.timeout("3 seconds"),
     Effect.orElseSucceed(() => null)); });
 

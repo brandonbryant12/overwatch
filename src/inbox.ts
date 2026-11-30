@@ -21,7 +21,7 @@ interface Row { id: string; app: string; environment: string; source: string; ti
 
 export const GROUPS = ["needsYou", "new", "working", "quiet"] as const;
 export type Group = (typeof GROUPS)[number];
-const HOUR = 3_600_000;
+export const HOUR = 3_600_000;
 const RANK: Record<string, number> = { info: 0, warn: 1, error: 2 };
 const production = (environment: string) => /^(prod|production)$/i.test(environment);
 const parse = <T>(text: string | null): T | null => (text ? (JSON.parse(text) as T) : null);
@@ -166,6 +166,7 @@ export const deadlines = Effect.gen(function* () {
     const way = parse<Way>(row.way)!;
     if (!passed(`${row.id}:${way.seq}`, way.untilMs!, way.delayMs!, false)) continue;
     yield* store.tx((w) => Effect.gen(function* () {
+        if ((yield* get(row.id))?.decided_seq !== row.decided_seq) return;
         const seq = yield* w.event("deadline", row.id as Clean, { actionSeq: way.seq, untilMs: way.untilMs });
         yield* ret(w, row, "deadline", seq, way.seq, `The time you chose for Later has come.`); }));
   }});
@@ -185,7 +186,11 @@ export const basisOf = (body: Record<string, unknown>): Effect.Effect<number | n
  */
 export const act = Effect.fn("act")(function* (id: string, body: Record<string, unknown>, basis: number | null): Effect.fn.Return<{ seq: number | null }, ApiError | Full, Store | AppConfig> {
   const store = yield* Store;
-  const config = yield* AppConfig;
+  const { seq, delayMs } = yield* store.tx((w) => applyAction(w, id, body, basis));
+  if (delayMs != null) live.set(`${id}:${seq}`, clock.mono() + delayMs);
+  return { seq }; });
+
+const applyAction = Effect.fnUntraced(function* (w: Writer, id: string, body: Record<string, unknown>, basis: number | null) {
   const row = yield* get(id);
   if (!row) return yield* apiError(404, `no item ${id}`);
   const action = body.action;
@@ -193,22 +198,20 @@ export const act = Effect.fn("act")(function* (id: string, body: Record<string, 
   if (action !== "seen" && basis !== null && basis !== row.decided_seq) return yield* apiError(409, "this item was decided again since you looked; look again");
   if (action === "seen") {
     const through = int(body.throughSeq);
-    if (through === null || through < 0 || through > (yield* store.seq)) return yield* apiError(400, "throughSeq must be a seq from 0 to the current one");
+    if (through === null || through < 0 || through > (yield* sql.seq)) return yield* apiError(400, "throughSeq must be a seq from 0 to the current one");
     if (through <= row.seen_seq) return { seq: null };
-    return {
-      seq: yield* store.tx((w) => Effect.andThen(w.run("UPDATE incidents SET seen_seq = ? WHERE id = ?", through, id as Clean), w.event("seen", id as Clean, { throughSeq: through }))),};
+    yield* w.run("UPDATE incidents SET seen_seq = ? WHERE id = ?", through, id as Clean);
+    return { seq: yield* w.event("seen", id as Clean, { throughSeq: through }) };
   }
   if (action === "undo") {
     const actionSeq = int(body.actionSeq);
     if (actionSeq === null) return yield* apiError(400, "undo needs the actionSeq it undoes");
     if (!way || way.seq !== actionSeq) return yield* apiError(409, "that action is no longer the current one");
-    return {
-      seq: yield* store.tx((w) => Effect.gen(function* () {
-          const before = yield* groupNow(id);
-          const seq = yield* w.event("action", id as Clean, { action: "undo", actionSeq, previous: publicWay(way), way: publicWay(way.previous) });
-          yield* w.run("UPDATE incidents SET way = ?, decided_seq = ? WHERE id = ?", way.previous ? json(way.previous) : null, seq, id as Clean);
-          yield* announce(w, id, before, seq); // back into Needs you: a new cause, told once
-          return seq; })),};
+    const before = yield* groupNow(id);
+    const seq = yield* w.event("action", id as Clean, { action: "undo", actionSeq, previous: publicWay(way), way: publicWay(way.previous) });
+    yield* w.run("UPDATE incidents SET way = ?, decided_seq = ? WHERE id = ?", way.previous ? json(way.previous) : null, seq, id as Clean);
+    yield* announce(w, id, before, seq); // back into Needs you: a new cause, told once
+    return { seq };
   }
   if (action !== "done" && action !== "later" && action !== "never") return yield* apiError(400, "action is done, later, never, undo or seen");
   const untilMs = body.untilMs === undefined || body.untilMs === null ? null : int(body.untilMs);
@@ -220,20 +223,15 @@ export const act = Effect.fn("act")(function* (id: string, body: Record<string, 
   if (untilMs !== null && when !== null) return yield* apiError(400, "Later takes a time or worse, not both");
   if (untilMs !== null && untilMs <= clock.now()) return yield* apiError(400, "untilMs must be in the future");
   if (reason !== null && (!Predicate.isString(reason) || reason.length > 500)) return yield* apiError(400, "reason is text of at most 500 characters");
-  const grace = config.watchers.find((x) => x.app === row.app && x.environment === row.environment)?.everyMs ?? 600_000;
+  const grace = (yield* AppConfig).watchers.find((x) => x.app === row.app && x.environment === row.environment)?.everyMs ?? 600_000;
   const now = clock.now();
   const next: Way = {
-    kind: action, seq: 0, untilMs, when: when as "worse" | null, reason: reason === null ? null : clean(reason, 500), atMs: now,
+    kind: action, seq: yield* w.next(), untilMs, when: when as "worse" | null, reason: reason === null ? null : clean(reason, 500), atMs: now,
     delayMs: action === "done" ? grace : untilMs !== null ? untilMs - now : null, count: row.count, baseline: yield* trailing(id), exact: row.exact === 1, severity: row.severity, previous: way,};
-  const seq = yield* store.tx((w) => Effect.gen(function* () {
-      // One position for the disposition: the action event's own seq, named inside the event and stored with the way.
-      next.seq = yield* w.next();
-      if ((yield* w.event("action", id as Clean, { action, previous: publicWay(way), way: publicWay(next) })) !== next.seq) return yield* Effect.die(new Error("the event log moved during an action"));
-      // Acting on an item is looking at it.
-      yield* w.run("UPDATE incidents SET way = ?, decided_seq = ?, seen_seq = max(seen_seq, seq) WHERE id = ?", json(next), next.seq, id as Clean);
-      return next.seq; }));
-  if (next.delayMs !== null) live.set(`${id}:${seq}`, clock.mono() + next.delayMs);
-  return { seq }; });
+  const seq = yield* w.event("action", id as Clean, { action, previous: publicWay(way), way: publicWay(next) });
+  if (seq !== next.seq) return yield* Effect.die(new Error("the event log moved during an action"));
+  yield* w.run("UPDATE incidents SET way = ?, decided_seq = ?, seen_seq = max(seen_seq, seq) WHERE id = ?", json(next), seq, id as Clean);
+  return { seq, delayMs: next.delayMs }; });
 
 /** GET /v2/items/:id */
 export const detail = Effect.fn("detail")(function* (id: string) {

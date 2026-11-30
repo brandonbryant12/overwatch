@@ -72,11 +72,11 @@ test("config extends layers base corporate templates and rejects circular extend
   await assert.rejects(() => run(loadConfig(a).pipe(Effect.provide(Platform))), /circular extends/i);
 });
 
-test("Datadog opt-in slow spans deduplicate by span ID and populate span_waterfall lenses", async () => {
+test("Datadog slow spans promote earlier warnings, deduplicate by ID and populate span_waterfall lenses", async () => {
   const spansReply = {
     data: [
-      { id: "sp-1", attributes: { timestamp: "2026-11-01T00:00:10Z", service: "checkout", resource_name: "POST /v2/authorize", duration: 1_250_000_000, trace_id: "tr-1", status: "ok" } },
-      { id: "sp-2", attributes: { timestamp: "2026-11-01T00:00:20Z", service: "checkout", resource_name: "POST /v2/authorize", duration: 420_000_000, trace_id: "tr-2", status: "ok" } },
+      { id: "sp-1", attributes: { timestamp: "2026-11-01T00:00:10Z", service: "checkout", resource_name: "POST /v2/authorize", duration: 420_000_000, trace_id: "tr-1", status: "ok" } },
+      { id: "sp-2", attributes: { timestamp: "2026-11-01T00:00:20Z", service: "checkout", resource_name: "POST /v2/authorize", duration: 1_250_000_000, trace_id: "tr-2", status: "ok" } },
       { id: "sp-fast", attributes: { timestamp: "2026-11-01T00:00:30Z", service: "checkout", resource_name: "POST /v2/authorize", duration: 50_000_000, trace_id: "tr-3", status: "ok" } },
     ],
   };

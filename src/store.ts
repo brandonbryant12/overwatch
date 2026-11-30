@@ -11,7 +11,7 @@
  * value it is given (see redact.ts), so text that did not pass redaction cannot be stored.
  */
 import { SqliteClient } from "@effect/sql-sqlite-node";
-import { Cause, Context, Effect, FileSystem, Layer, Path, Predicate, PubSub, Schema, Stream } from "effect";
+import { Cause, Context, Effect, Exit, FileSystem, Layer, Path, Predicate, PubSub, Schedule, Schema, Scope, Stream } from "effect";
 import { Reactivity } from "effect/reactivity";
 import { SqlClient, SqlError } from "effect/sql";
 import { BackupError, Busy, Full, Incompatible } from "./errors.ts";
@@ -69,6 +69,7 @@ export const TABLES: ReadonlyArray<{ name: string; ddl: string; columns: Readonl
 ];
 
 const INDEXES: ReadonlyArray<string> = [
+  "CREATE INDEX IF NOT EXISTS events_subject ON events (subject, seq)",
   "CREATE INDEX IF NOT EXISTS occurrences_age ON occurrences (source, at_ms)",
   "CREATE INDEX IF NOT EXISTS occurrences_stream ON occurrences (stream, at_ms)",
   "CREATE INDEX IF NOT EXISTS coverage_recent ON coverage (source, reading, id)",
@@ -285,20 +286,21 @@ const own = Effect.fn("Store.own")(function* (dataDir: string) {
   // Not ours to change when it fails; the doctor says so.
   yield* fs.chmod(dataDir, 0o700).pipe(Effect.ignore);
   const file = path.join(dataDir, "overwatch.db");
-  // One connection, busy timeout 0, and WAL entered here after exclusive locking is chosen: the client's own WAL
-  // switch would come before it.
-  const sql = yield* SqliteClient.make({ filename: file, busyTimeout: 0, disableWAL: true }).pipe(
-    Effect.provide(Reactivity.layer),
-    Effect.mapError((e) => new Busy({ message: `cannot open ${file}: ${reason(e)}` })));
+  // Contenders can both hold a read lock while trying to enter WAL. Close each failed attempt before retrying.
+  const acquire = Effect.gen(function* () {
+    const attempt = yield* Scope.fork(yield* Effect.scope);
+    return yield* SqliteClient.make({ filename: file, busyTimeout: 0, disableWAL: true }).pipe(
+      Effect.provide(Reactivity.layer),
+      Effect.tap((conn) => Effect.forEach(["PRAGMA locking_mode = EXCLUSIVE", "PRAGMA auto_vacuum = INCREMENTAL", "PRAGMA journal_mode = WAL"], (query) => conn.unsafe(query).raw)
+        .pipe(Effect.andThen(conn.withTransaction(Effect.void)))),
+      Scope.provide(attempt),
+      Effect.onError(() => Scope.close(attempt, Exit.void)),
+      Effect.mapError((e) => {
+        const message = reason(e);
+        return /locked|busy/i.test(message) ? new Busy({ message: `${file} is in use by another process` }) : new Incompatible({ message: `${file} does not open as an Overwatch database (${message})` }); })); });
+  const sql = yield* acquire.pipe(Effect.retry({ while: (e) => e._tag === "Busy", schedule: Schedule.spaced("35 millis").pipe(Schedule.jittered), times: 4 }));
   const exec = (query: string) => Effect.suspend(() => sql.unsafe(query).raw);
   const value = <T>(query: string) => Effect.map(sql.unsafe<Record<string, T>>(query), (rows) => Object.values(rows[0] ?? {})[0] as T);
-
-  // Incremental auto-vacuum must be chosen before the first page is written (WAL writes it); see reclaim().
-  yield* Effect.forEach(["PRAGMA locking_mode = EXCLUSIVE", "PRAGMA auto_vacuum = INCREMENTAL", "PRAGMA journal_mode = WAL"], exec).pipe(
-    Effect.andThen(sql.withTransaction(Effect.void)),
-    Effect.mapError((e) => {
-      const message = reason(e);
-      return /locked|busy/i.test(message) ? new Busy({ message: `${file} is in use by another process` }) : new Incompatible({ message: `${file} is not an Overwatch database (${message})` }); }));
   yield* Effect.forEach(["PRAGMA synchronous = FULL", "PRAGMA foreign_keys = ON"], exec).pipe(Effect.orDie);
   const app = yield* value<number>("PRAGMA application_id").pipe(Effect.orDie);
   const version = yield* value<number>("PRAGMA user_version").pipe(Effect.orDie);
@@ -453,11 +455,14 @@ const own = Effect.fn("Store.own")(function* (dataDir: string) {
     setGuard: (next) => Effect.sync(() => void (guard = next)),
     changes: Stream.fromPubSub(commits),
     checkpoint: exec("PRAGMA wal_checkpoint(TRUNCATE)").pipe(Effect.orDie, Effect.asVoid),
-    backup: (target) => Effect.gen(function* () {
+    backup: (target) => Effect.scoped(Effect.gen(function* () {
         if (yield* fs.exists(target).pipe(Effect.orElseSucceed(() => false))) return yield* new BackupError({ message: `${target} exists; choose a new file` });
-        const at = yield* seq;
-        yield* Effect.suspend(() => sql.unsafe("VACUUM INTO ?", [target]).raw).pipe(Effect.mapError((e) => new BackupError({ message: reason(e) })));
-        return { file: target, seq: at }; }),
+        // VACUUM must run outside a transaction; reserve the sole connection so nothing can write between these statements.
+        const conn = yield* sql.reserve;
+        const rows = yield* conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'", [], undefined);
+        yield* conn.executeRaw("VACUUM INTO ?", [target]);
+        return { file: target, seq: (rows[0]?.seq as number | undefined) ?? 0 };
+      }).pipe(Effect.catchTag("SqlError", (e) => Effect.fail(new BackupError({ message: reason(e) }))))),
     liveBytes: Effect.gen(function* () {
       const wal = yield* fs.stat(`${file}-wal`).pipe(Effect.map((info) => Number(info.size)), Effect.orElseSucceed(() => 0));
       return ((yield* pragma("page_count")) - (yield* pragma("freelist_count"))) * (yield* pragma("page_size")) + wal; }),
