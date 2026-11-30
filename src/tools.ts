@@ -44,7 +44,7 @@ const ChallengeInput = Schema.Struct({ outcome: Schema.Literals(["upheld", "disp
 const Kind = Schema.Literals(["revert", "setting", "abstain"]);
 const ProposalInput = Schema.Struct({ kind: Kind, commit: Schema.optionalKey(Text), path: Schema.optionalKey(Text), key: Schema.optionalKey(Text) });
 const GetInput = Schema.Struct({ id: Text }), SearchInput = Schema.Struct({ text: Text }), CorrectInput = Schema.Struct({ app: Text, text: Text, incident: Schema.optionalKey(Text), environment: Schema.optionalKey(Text) });
-const ActInput = Schema.Struct({ id: Text, action: Schema.Literals(["done", "later", "never", "undo", "seen"]), until: Schema.optionalKey(Int), when: Schema.optionalKey(Text), reason: Schema.optionalKey(Text), actionSeq: Schema.optionalKey(Int), throughSeq: Schema.optionalKey(Int) });
+const ActInput = Schema.Struct({ id: Text, action: Schema.Literals(["done", "later", "never", "undo", "seen", "raise", "lower", "link"]), url: Schema.optionalKey(Text), title: Schema.optionalKey(Text), until: Schema.optionalKey(Int), when: Schema.optionalKey(Text), reason: Schema.optionalKey(Text), actionSeq: Schema.optionalKey(Int), throughSeq: Schema.optionalKey(Int) });
 const BriefInput = Schema.Struct({ audience: Schema.optionalKey(Schema.Literals(["owner", "team"])), afterSeq: Schema.optionalKey(Int), throughSeq: Schema.optionalKey(Int) });
 const Claim = Schema.Struct({ statement: Text, evidence: Texts });
 const findingFields = { verdict: Schema.Literals(["real", "not_real", "unsure"]), title: Schema.optionalKey(Text), summary: Schema.optionalKey(Text), cause: Text, ruled_out: Texts, not_checked: Texts, next_check: Text, impact: Text, affected: Texts, since: Schema.NullOr(Int), status: Text };
@@ -67,7 +67,7 @@ export const TOOLS = [
   { name: "ow_get", description: "One problem in full: counts, way out, history, findings, investigations, questions.", parameters: GetInput },
   { name: "ow_handoff", description: "Structured investigation context pack for a problem: checkout, deploy SHAs, diff hints, grounded evidence handles, env policy, MCP tools, starter prompt.", parameters: GetInput },
   { name: "ow_search", description: "Literal, case-insensitive search over problems, evidence, findings and questions.", parameters: SearchInput },
-  { name: "ow_act", description: "Put a problem away (done, later, never), undo the current way out (with its actionSeq), or mark it seen. Confirm with the owner first.", parameters: ActInput },
+  { name: "ow_act", description: "Put a problem away (done, later, never), undo the current way out (with its actionSeq), mark it seen, or raise it into Needs you (lower takes it back); confirm these with the owner first. link records a pull request made for the problem (url, optional title): call it as soon as you open or find one for a problem you were handed.", parameters: ActInput },
   { name: "ow_correct", description: "Persist a cleaned playbook correction for an app (optionally tied to an incident or environment) and rebuild playbooks. Confirm with the owner first.", parameters: CorrectInput },
   { name: "ow_investigate", description: "Queue a manual multi-reader investigation + challenger pass for a problem (including watch-only environments). Confirm with the owner first.", parameters: GetInput },
   { name: "ow_brief", description: "Owner or team brief of what changed between two event sequence numbers.", parameters: BriefInput },

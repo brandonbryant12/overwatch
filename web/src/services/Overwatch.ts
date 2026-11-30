@@ -29,7 +29,8 @@ const ErrorBody = Schema.Struct({ error: Schema.Struct({ message: Schema.String 
 export type ActionBody =
   | (WayOutBody & { readonly basisSeq?: number | null | undefined })
   | { readonly action: "undo"; readonly actionSeq: number }
-  | { readonly action: "seen"; readonly throughSeq: number };
+  | { readonly action: "seen"; readonly throughSeq: number }
+  | { readonly action: "raise" | "lower" };
 
 export class Overwatch extends Context.Service<Overwatch, {
   readonly status: Effect.Effect<Snapshot, RequestFailed>;

@@ -45,7 +45,7 @@ bin/overwatch install --config ~/.config/overwatch/config.json  # run it at logi
   plain-language headline and summary written by the investigating agents, then how Overwatch knows (each
   investigation opens to every agent's finding, the evidence it cited and the challenge), the fix and its draft pull
   request, and what has happened, told as a story. Every page has its own address (`#/apps/shop/production`,
-  `#/problems/<id>/investigations/<job>`), so links, reload, back and forward work. Done, Later and Never with undo
+  `#/problems/<id>/investigations/<job>`), so links, reload, back and forward work. Done, Later and Never with undo, Raise for anything worth a look,
   and a reason for everything that comes back, a finder, one bar that asks about what is in focus, declarative
   evidence pictures grounded in stored handles, and OpenCode handoff (`o`, `c`, `Shift+O`) are on the keyboard. It
   keeps its own clock, says stale or down by itself, and ages each environment's measurements too.

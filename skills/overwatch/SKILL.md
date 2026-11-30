@@ -42,13 +42,18 @@ cannot use them (except `ow_db`, which investigation/challenge/answer runs can u
 - `ow_correct {app, text, incident?, environment?}`: persist a cleaned playbook correction for `app` (optionally tied
   to an `incident` or `environment`), rebuild `<dataDir>/playbooks/<app>.jsonl`, and teach future investigations.
   Confirm with the owner first, just like `ow_act`.
-- `ow_act {id, action, until?, when?, reason?, actionSeq?, throughSeq?}`: put a problem away or bring it back.
+- `ow_act {id, action, until?, when?, reason?, actionSeq?, throughSeq?, url?, title?}`: put a problem away, bring it
+  back, raise it, or link a pull request to it.
   - `done`: dealt with; it comes back if it happens again after one polling interval.
   - `later`: until something changes (a deploy, a finding, worse); or `until` (UTC epoch milliseconds); or
     `when: "worse"`.
   - `never`: only back if it becomes more severe or ten times as frequent; `reason` is optional.
   - `undo` with `actionSeq` (the `way.seq` from `ow_get`): puts back the current way out. A stale undo is refused.
   - `seen` with `throughSeq`: marks it looked at, up to that seq.
+  - `raise`: worth the owner's look; it moves into Needs you (from Quiet or New) and stays there until it is put away
+    or lowered. `lower` takes the raise back. Only for a problem that is not put away.
+  - `link` with `url` (a pull request address, `https://host/owner/repo/pull/N`) and an optional `title`: records a pull
+    request made for the problem. The owner sees it on the problem's Fix section and its timeline.
 
 ## How to work
 
@@ -65,11 +70,17 @@ cannot use them (except `ow_db`, which investigation/challenge/answer runs can u
    text, including any `db:<name>` read-only query pieces). Say when a count is a lower bound and when an investigation
    disagreed or could not decide; never round "unsure" up.
 4. **Search history**: use `ow_search` for earlier occurrences, past findings, and prior questions.
-5. **Confirm with the owner before any mutating tool (`ow_act`, `ow_correct`, or `ow_investigate`)**: say exactly what
+5. **Confirm with the owner before any mutating tool (`ow_act`, `ow_correct`, or `ow_investigate`)**, except
+   `ow_act` with `link` (step 6), which only records a pull request: say exactly what
    will happen (for `ow_act`, e.g. "Later until something changes: it comes back on a deploy to shop/prod, a finding, or
    if it gets worse"; for `ow_correct`, the exact playbook rule and target app/incident; for `ow_investigate`, which
    incident will queue a multi-reader investigation + challenger pass) and wait for a yes.
-6. **Close the loop after debugging**: once you and the owner confirm root cause or a standing triage rule, propose an
+6. **Link every pull request to its problem**: whenever this session opens a pull request for an Overwatch problem (an
+   ID like `inc_…` from a handoff, `ow_get`, or the owner's words), or finds an existing one that fixes it, call
+   `ow_act {"id": "<problem>", "action": "link", "url": "<pull request address>", "title": "<its title>"}` right away.
+   This only records the link, so it needs no confirmation; tell the owner you did it. If several problems share the
+   fix, link it to each. If you are unsure which problem a pull request belongs to, ask.
+7. **Close the loop after debugging**: once you and the owner confirm root cause or a standing triage rule, propose an
    `ow_correct` playbook entry so future investigations inherit it, and confirm before calling `ow_act` to put the
    problem away (or `ow_act {id, action: "undo", actionSeq: way.seq}` to take a way out back).
 
@@ -118,4 +129,6 @@ ow_correct {"app": "checkout", "incident": "inc_4f1c...", "text": "Connection re
 ow_act {"id": "inc_4f1c...", "action": "later", "until": 1764100800000}
 ow_act {"id": "inc_4f1c...", "action": "undo", "actionSeq": 4182}
 ow_act {"id": "inc_4f1c...", "action": "never", "reason": "expected during the migration"}
+ow_act {"id": "inc_4f1c...", "action": "raise"}
+ow_act {"id": "inc_4f1c...", "action": "link", "url": "https://github.example/acme/checkout/pull/412", "title": "Restore payments timeout to 3s"}
 ```

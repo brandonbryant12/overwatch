@@ -22,7 +22,6 @@ export const parseJson = (text: string): unknown => { try { return JSON.parse(te
 /** A stable digest of values, for keys and identities. */
 export const sha = (...parts: ReadonlyArray<unknown>) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 
-export const rec = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 export const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 

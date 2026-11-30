@@ -124,6 +124,15 @@ try {
       await shot("desktop-dark-investigation-full", true);
       await evaluate("document.querySelector('.nav-app-name')?.click(); true");
       await shot("desktop-dark-app", true);
+      // A pull request linked from an OpenCode session, and a quiet problem raised from its row.
+      await evaluate(`fetch("/v2/items/inc_d0c0db05/action", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "link", url: "https://github.example/acme/shop/pull/412", title: "Restore the orders pool to 20 connections" }) }).then((r) => r.status)`);
+      await evaluate("document.querySelector('[data-toggle=quiet][aria-expanded=false]')?.click(); document.querySelector('[data-raise]')?.click(); true");
+      await sleep(600);
+      await shot("desktop-dark-raised");
+      await evaluate("document.querySelector('[data-item-id=inc_d0c0db05]')?.click(); true");
+      await sleep(600);
+      await evaluate("document.querySelector('.fixes')?.scrollIntoView({ block: 'start' }); true");
+      await shot("desktop-dark-linked");
       await evaluate("document.querySelector('[data-env=production]').click(); true");
       await shot("desktop-dark-time-left");
       await evaluate("document.querySelector('[data-item-id=inc_d0c5a6e0]')?.click(); true");

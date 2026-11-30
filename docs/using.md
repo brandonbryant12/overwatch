@@ -70,6 +70,7 @@ paused for disk space* shows `pausedFix`; an empty inbox says *Nothing needs you
 | `w` | Later, until it gets worse |
 | `n` | Never: a sheet with an optional reason (noise, expected, duplicate, or your words) |
 | `u` | Undo the last way out (also after its row left) |
+| `e` | Raise: worth a look, so it stays in *Needs you* until you put it away; `e` again lowers it. Quiet and New rows also have a Raise button |
 | `r` | Show what waits behind *N new* |
 | `p` / `Enter` | Ask about what is in focus; with nothing in focus, open the finder |
 | `Shift+Enter` (in the bar) | Ask in a new request |
@@ -292,6 +293,17 @@ different subject starts a new one.
 
 **Open in OpenCode** (`o`) makes an ordinary interactive session of yours with the focus named in it; there the
 owner tools (`ow_inbox`, `ow_get`, `ow_search`, `ow_act`) and the `overwatch` skill work as the page does.
+
+**Pull requests made in OpenCode come back to the problem.** Every prompt Overwatch hands to OpenCode (`o`, `c`,
+`Shift+O`) names the problem's ID and says to record any pull request opened or found for it with
+`ow_act {"id": "<problem>", "action": "link", "url": "<pull request address>"}`; the `overwatch` skill does the same in
+any session where you mention a problem. The problem then lists the pull request under *Fix* (or *Pull requests*) and
+in *What has happened*. Linking only records; it needs no confirmation. After updating Overwatch, copy
+`skills/overwatch/` into OpenCode's skills folder again so sessions learn it.
+
+**Raise** (`e`, or the Raise button on a Quiet or New row) is the opposite of putting something away: you think it is
+worth a look, so it sits in *Needs you* until you choose Done, Later or Never, or lower it with `e` again. It does not
+start an investigation; press `i` for that.
 
 **Was this right?** (`y`) adds one dated line to the app's playbook; see [customizing.md](customizing.md#playbooks).
 

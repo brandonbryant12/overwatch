@@ -51,7 +51,7 @@ export function passed(key: string, wallAt: number, delay: number, strict: boole
   return strict ? clock.mono() > live.get(key)! : clock.mono() >= live.get(key)!;
 }
 
-type Open = Set<string> & { undecided: Set<string> };
+type Open = Set<string> & { undecided: Set<string>; raised: Set<string> };
 /** Subjects with outstanding work (a question or an investigation queued or running), and those left undecided. */
 const openJobs = Effect.gen(function* () {
   const open = new Set((yield* sql.all<{ subject: string }>("SELECT DISTINCT subject FROM jobs WHERE kind IN ('ask', 'investigation') AND state IN ('queued', 'running')")).map((r) => r.subject));
@@ -60,19 +60,21 @@ const openJobs = Effect.gen(function* () {
       `SELECT j.subject FROM jobs j WHERE j.kind = 'investigation' AND j.state = 'completed' AND json_extract(j.result, '$.verdict') = 'unsure'
        AND j.created_seq = (SELECT max(created_seq) FROM jobs k WHERE k.subject = j.subject AND k.kind = 'investigation' AND k.state = 'completed')`,
     )).map((r) => r.subject));
-  return Object.assign(open, { undecided }) as Open; });
+  // Raised by the owner: its latest raise-or-decision event is a raise (Done, Later, Never or a lower ends it).
+  const raised = new Set((yield* sql.all<{ subject: string }>("SELECT subject FROM events e WHERE kind = 'raised' AND json_extract(data, '$.on') AND seq = (SELECT max(seq) FROM events f WHERE f.subject = e.subject AND f.kind IN ('raised', 'action'))")).map((r) => r.subject));
+  return Object.assign(open, { undecided, raised }) as Open; });
 
 /** An incident's group now, for deciding whether a change moved it into Needs you. */
 export const groupNow = Effect.fnUntraced(function* (id: string) {
   const row = yield* sql.get<Row>("SELECT id, way, active, severity, app, environment FROM incidents WHERE id = ?", id);
   return row ? groupOf(row, yield* openJobs, Option.getOrUndefined(yield* Effect.serviceOption(AppConfig))) : null; });
 
-/** A row's group, or null once the owner has put it away. Running work wins over an undecided error. */
-function groupOf(row: Pick<Row, "way" | "active" | "severity" | "app" | "environment" | "id">, open: ReadonlySet<string> & { undecided?: ReadonlySet<string> }, config?: Config): Group | null {
+/** A row's group, or null once the owner has put it away. Running work wins over a raise and an undecided error. */
+function groupOf(row: Pick<Row, "way" | "active" | "severity" | "app" | "environment" | "id">, open: ReadonlySet<string> & { undecided?: ReadonlySet<string>; raised?: ReadonlySet<string> }, config?: Config): Group | null {
   if (row.way) return null;
   if (open.has(row.id)) return "working";
   const crit = config ? policyFor(config, row.app, row.environment).critical : production(row.environment);
-  if (row.active && row.severity === "error" && crit) return "needsYou";
+  if ((row.active && row.severity === "error" && crit) || open.raised?.has(row.id)) return "needsYou";
   // An investigation that could not decide a critical problem leaves it for the owner.
   if (open.undecided?.has(row.id) && crit) return "needsYou";
   return row.active ? "new" : "quiet";
@@ -101,7 +103,7 @@ export const rows = Effect.gen(function* () {
   const told = new Map((yield* sql.all<{ id: string; headline: string | null; summary: string | null }>(`SELECT incident AS id, json_extract(spec, '$.title') AS headline, json_extract(spec, '$.summary') AS summary FROM lenses WHERE json_extract(spec, '$.source') = 'ai' UNION ALL SELECT * FROM (SELECT j.subject, json_extract(f.body, '$.title'), json_extract(f.body, '$.summary') FROM findings f JOIN runs r ON r.id = f.run_id JOIN jobs j ON j.id = r.job_id WHERE j.kind = 'investigation' AND json_extract(f.body, '$.title') IS NOT NULL ORDER BY f.verdict = 'real', f.rowid)`)).map((t) => [t.id, t] as const));
   return (yield* sql.all<Row>("SELECT * FROM incidents ORDER BY seq, id")).map((r) => ({
     id: r.id, title: r.title, headline: told.get(r.id)?.headline ?? null, summary: told.get(r.id)?.summary ?? null, count: r.count, exact: r.exact === 1, severity: r.severity, app: r.app, environment: r.environment,
-    source: r.source, active: r.active === 1, group: groupOf(r, open, cfg), decidedSeq: r.decided_seq, way: publicWay(parse<Way>(r.way)), returned: parse<{ seq: number; causeSeq: number; code: string; reason: string }>(r.returned),
+    source: r.source, active: r.active === 1, group: groupOf(r, open, cfg), raised: open.raised.has(r.id), decidedSeq: r.decided_seq, way: publicWay(parse<Way>(r.way)), returned: parse<{ seq: number; causeSeq: number; code: string; reason: string }>(r.returned),
     seenSeq: r.seen_seq, firstSeq: r.first_seq, lastSeq: r.seq, firstMs: r.first_ms, lastMs: r.last_ms, spark: spark.get(r.id) ?? Array(24).fill(0),})); });
 
 /** Distinct admissions of a problem over the trailing day, by the event time of each occurrence. */
@@ -215,7 +217,10 @@ const applyAction = Effect.fnUntraced(function* (w: Writer, id: string, body: Re
     yield* announce(w, id, before, seq); // back into Needs you: a new cause, told once
     return { seq };
   }
-  if (action !== "done" && action !== "later" && action !== "never") return yield* apiError(400, "action is done, later, never, undo or seen");
+  // Raise: worth the owner's look, so in Needs you until it is put away or lowered. Link: a pull request made for it.
+  if (action === "raise" || action === "lower") return way ? yield* apiError(409, "it is put away; put it back first") : { seq: yield* w.event("raised", id as Clean, { on: action === "raise" }) };
+  if (action === "link") { const pr = Predicate.isString(body.url) ? /^https:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/(\d+)\/?$/.exec(body.url) : null; return pr ? { seq: yield* w.event("linked", id as Clean, { url: body.url, number: Number(pr[1]), title: Predicate.isString(body.title) ? clean(body.title, 200) : null }) } : yield* apiError(400, "url is a pull request address: https://host/owner/repo/pull/N"); }
+  if (action !== "done" && action !== "later" && action !== "never") return yield* apiError(400, "action is done, later, never, undo, seen, raise, lower or link");
   const untilMs = body.untilMs === undefined || body.untilMs === null ? null : int(body.untilMs);
   const when = body.when === undefined || body.when === null ? null : body.when;
   const reason = body.reason === undefined || body.reason === null ? null : body.reason;

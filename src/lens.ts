@@ -183,7 +183,7 @@ export const buildHandoff = Effect.fn("buildHandoff")(function* (id: string) {
     `Count: ${inc.exact ? inc.count : `${inc.count}+`}${checkout ? ` | Checkout: ${checkout}` : ""}${deploy ? ` | Deployed: ${deploy.slice(0, 12)}${previousDeploy ? ` (prev ${previousDeploy.slice(0, 12)})` : ""}` : ""}.`,
     `Investigation: ${verdictLine}. Fix: ${fixLine}. Policy: investigate=${policy.investigate}, readings=${policy.readings}, fixMode=${policy.fixMode}.`,
     ...(handles.length ? [`Top evidence: ${handles.slice(0, 4).map((h) => `${h.handle} (${h.origin}/${h.source})`).join(", ")}.`] : []),
-    `Read full detail with ow_get {"id": "${id}"}; search history with ow_search; check outlook/commits with ow_outlook${hasDb ? "; run read-only DB queries with ow_db" : ""}; ask the owner before ow_investigate, ow_correct, or ow_act.`,
+    `Read full detail with ow_get {"id": "${id}"}; search history with ow_search; check outlook/commits with ow_outlook${hasDb ? "; run read-only DB queries with ow_db" : ""}; ask the owner before ow_investigate, ow_correct, or ow_act. When you open or find a pull request for this problem, record it at once with ow_act {"id": "${id}", "action": "link", "url": "<its address>"} (no need to ask).`,
   ].join("\n");
   const markdown = [
     `# Overwatch Handoff: ${inc.title}`, `- **ID**: \`${id}\` | **Target**: \`${inc.app}/${inc.environment}\` | **Count**: ${inc.exact ? inc.count : `${inc.count}+`} (${inc.severity})`,
@@ -191,6 +191,6 @@ export const buildHandoff = Effect.fn("buildHandoff")(function* (id: string) {
     `- **Investigation**: ${verdictLine} | **Fix**: ${fixLine} | **Policy**: investigate=${policy.investigate}, readings=${policy.readings}, fixMode=${policy.fixMode}`,
     ...(handles.length ? ["", "## Evidence Handles", ...handles.map((h) => `- \`${h.handle}\` (${h.origin}, ${h.source}): ${h.text}`)] : []),
     ...(commands.length ? ["", "## Local Commands", "```sh", ...commands, "```"] : []),
-    "", "## Overwatch MCP Tools", `Use \`ow_get {"id":"${id}"}\`, \`ow_handoff {"id":"${id}"}\`, \`ow_search\`, \`ow_brief\`, \`ow_outlook\`${hasDb ? ", `ow_db`" : ""}, and confirm before \`ow_investigate\`, \`ow_correct\`, or \`ow_act\`.`,
+    "", "## Overwatch MCP Tools", `Use \`ow_get {"id":"${id}"}\`, \`ow_handoff {"id":"${id}"}\`, \`ow_search\`, \`ow_brief\`, \`ow_outlook\`${hasDb ? ", `ow_db`" : ""}, and confirm before \`ow_investigate\`, \`ow_correct\`, or \`ow_act\`. When you open or find a pull request for this problem, record it at once with \`ow_act {"id":"${id}","action":"link","url":"<its address>"}\` (no need to ask).`,
   ].join("\n");
   return { id, title: inc.title, app: inc.app, env: inc.environment, policy, checkout, deploy, previousDeploy, handles, mcpTools, commands, prompt, markdown }; });

@@ -26,6 +26,7 @@ export const init: Model = {};
 
 export const Message = TaggedEnum({
   ClickedRow: { id: Schema.String },
+  ClickedRaise: { id: Schema.String },
   ClickedPending: {},
   ToggledGroup: { group: Group, open: Schema.Boolean },
   CompletedMount: { name: Schema.String },
@@ -34,6 +35,7 @@ export type Message = typeof Message.Type;
 
 export const Events = TaggedEnum({
   Picked: { id: Schema.String },
+  Raised: { id: Schema.String },
   RequestedRefresh: {},
   Toggled: { group: Group, open: Schema.Boolean },
 });
@@ -42,6 +44,7 @@ export type Events = typeof Events.Type;
 export const update = (model: Model, message: Message): Step<Model, Message, Events> =>
   Message.match(message, {
     ClickedRow: ({ id }) => emit(model, Events.Picked({ id })),
+    ClickedRaise: ({ id }) => emit(model, Events.Raised({ id })),
     ClickedPending: () => emit(model, Events.RequestedRefresh()),
     ToggledGroup: ({ group, open }) => emit(model, Events.Toggled({ group, open })),
     CompletedMount: () => ({ model }),
@@ -92,7 +95,8 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
     const unseen = i.lastSeq > (i.seenSeq ?? 0) && i.group !== "quiet";
     const group = (i.group ?? "") as m.Group;
     const left = !(snapshot.inbox.groups[group] ?? []).includes(id);
-    const why = i.returned != null && i.way == null ? el(h, "div", { class: ["why", "back"] }, i.returned.reason)
+    const why = i.raised === true ? el(h, "div", { class: ["why", "back"] }, "You raised it")
+      : i.returned != null && i.way == null ? el(h, "div", { class: ["why", "back"] }, i.returned.reason)
       : i.group === "working" ? el(h, "div", { class: ["why", "working"] }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), "An agent is on it")
       : null;
     return el(
@@ -119,6 +123,9 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
         ),
         why,
       ),
+      // Quiet and New rows can be raised in place: worth a look, so into Needs you.
+      (group === "quiet" || group === "new") && i.raised !== true &&
+        el(h, "button", { class: "row-raise", attrs: { type: "button", "data-raise": id, title: "Raise to Needs you (e)" }, on: [h.OnClick(Message.ClickedRaise({ id }))] }, "Raise"),
     );
   };
 

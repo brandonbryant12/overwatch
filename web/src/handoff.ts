@@ -8,6 +8,10 @@ import type { HandoffBundle, ItemDetail, Snapshot } from "./domain/Overwatch.ts"
 import { knownHandles } from "./lens.ts";
 import * as m from "./model.ts";
 
+/** Every prompt about a problem says how to tie a pull request back to it, so the owner sees it on the problem. */
+const linkBack = (id: string) =>
+  `## Pull requests\nWhen you open or find a pull request for this problem, record it at once (no need to ask): \`ow_act {"id":"${id}","action":"link","url":"<pull request address>"}\`.`;
+
 export type HandoffPreset = "investigate" | "fix_local" | "qa_staging" | "mcp_only";
 
 export const HANDOFF_PRESETS: ReadonlyArray<{ readonly id: HandoffPreset; readonly label: string; readonly hint: string }> = [
@@ -98,11 +102,13 @@ export function buildOpenCodeHandoff(
     if (handles.length) lines.push(`- Evidence handles: ${handles.slice(0, 8).map(formatHandleTag).join(", ")}`);
     lines.push(`- MCP tools: ${mcpTools.map((t) => `\`${t}\``).join(", ")}`);
     lines.push("", presetGoal(preset, focus));
+    if (incident) lines.push("", linkBack(incident.id));
     return { text: lines.join("\n"), handleCount: handles.length, subject: focus };
   }
 
   if (bundle && preset === "investigate" && bundle.markdown.trim()) {
-    return { text: bundle.markdown.trim(), handleCount: handles.length, subject: focus };
+    const text = bundle.markdown.trim();
+    return { text: text.includes('"action":"link"') ? text : `${text}\n\n${linkBack(focus)}`, handleCount: handles.length, subject: focus };
   }
 
   if (incident) {
@@ -140,6 +146,7 @@ export function buildOpenCodeHandoff(
       lines.push("", "## Commands", ...uniqueCommands.map((cmd) => `- \`${cmd}\``));
     }
     lines.push("", "## Next Step", presetGoal(preset, incident.id));
+    lines.push("", linkBack(incident.id));
     lines.push("", `_Overwatch MCP tools available: ${mcpTools.join(", ")}._`);
     return { text: lines.join("\n"), handleCount: handles.length, subject: incident.id };
   }

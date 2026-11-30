@@ -62,7 +62,7 @@ export const Collapsed = Schema.Struct({ needsYou: Schema.Boolean, new: Schema.B
 export type Collapsed = typeof Collapsed.Type;
 const Command_ = Schema.Literals([
   "escape", "search", "next", "previous", "done", "later", "worse", "never", "undo", "refresh", "prompt",
-  "theme", "help", "open", "brief", "investigate", "correct", "fix", "publish", "copyHandoff", "handoffSheet", "lens",
+  "theme", "help", "open", "brief", "investigate", "correct", "fix", "publish", "copyHandoff", "handoffSheet", "lens", "raise",
 ]);
 const LensModeSchema = Schema.Literals(["auto", "ai", "derived"]);
 const CaughtUpSchema = Schema.Struct({ seq: Schema.Number, atMs: Schema.Number });
@@ -164,6 +164,7 @@ export const AppMessage = TaggedEnum({
   RequestedInbox: {},
   RequestedItemAction: { action: Stage.ItemAction },
   RequestedPublish: { fixId: Schema.String },
+  RequestedRaise: { id: Schema.String },
   RequestedJumpHandle: { handle: Schema.String },
   ChangedLensMode: { mode: LensModeSchema },
   RequestedGenerateLens: {},
@@ -184,6 +185,7 @@ export const AppMessage = TaggedEnum({
   SucceededAct: { id: Schema.String, before: Rows, action: Schema.String, decided: Decided, at: Sample },
   FailedAct: { status: Schema.Number, message: Schema.String },
   SucceededUndo: { id: Schema.String, decided: Decided, at: Sample },
+  SucceededRaise: { id: Schema.String, on: Schema.Boolean, decided: Decided, at: Sample },
   FailedUndo: { status: Schema.Number, message: Schema.String },
   SucceededMarkSeen: { decided: Decided, at: Sample },
   FailedMarkSeen: {},
@@ -273,6 +275,17 @@ export const Undo = Command.define("Undo", {
         onFailure: (error) => AppMessage.FailedUndo({ status: error.status, message: error.message }),
       }),
     ),
+});
+
+/** Raise (or lower) a problem: the owner's word that it is worth a look, so it sits in Needs you until put away. */
+export const Raise = Command.define("Raise", {
+  args: { id: Schema.String, on: Schema.Boolean },
+  messages: [AppMessage.SucceededRaise, AppMessage.FailedRequest],
+  execute: ({ id, on }) =>
+    Effect.gen(function* () {
+      const api = yield* Overwatch;
+      return yield* Effect.all([api.act(id, { action: on ? "raise" : "lower" }), sample]);
+    }).pipe(Effect.match({ onSuccess: ([decided, at]) => AppMessage.SucceededRaise({ id, on, decided, at }), onFailure: failed })),
 });
 
 /** Seen means looked at: the row held focus for a moment. */
@@ -520,6 +533,7 @@ const foldInbox = Update.foldChild({
       model,
       Inbox.Events.match(event, {
         Picked: ({ id }) => AppMessage.PickedSubject({ subject: id }),
+        Raised: ({ id }) => AppMessage.RequestedRaise({ id }),
         RequestedRefresh: () => AppMessage.RequestedRefresh(),
         Toggled: ({ group, open }) => AppMessage.ToggledGroup({ group, open }),
       }),
@@ -721,6 +735,12 @@ const step = (model: AppModel, message: AppMessage): Return => {
     if (!last) return say(model, "Nothing to undo");
     return go({ ...model, actions: model.actions.slice(0, -1) }, Undo(last));
   };
+  const raise = (on?: boolean) => {
+    const i = incidentOf(model, model.focus);
+    if (!i || down(model)) return go(model);
+    if (i.way != null) return say(model, "It is put away; put it back first (u)");
+    return go(model, Raise({ id: i.id, on: on ?? !i.raised }));
+  };
   const latestDone = () => detail?.investigations.filter((x) => x.result).at(-1);
   const correct = () => {
     const i = incidentOf(model, model.focus);
@@ -802,6 +822,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
         case "copyHandoff": return copyHandoff();
         case "handoffSheet": return openHandoff();
         case "lens": return triggerLens();
+        case "raise": return raise();
       }
       return go(model);
     }
@@ -853,9 +874,12 @@ const step = (model: AppModel, message: AppMessage): Return => {
         case "investigate": return investigate();
         case "correct": return correct();
         case "fix": return fix();
+        case "raise": return raise(true);
+        case "lower": return raise(false);
       }
       return go(model);
     case "RequestedPublish": return publish(message.fixId);
+    case "RequestedRaise": return incidentOf(model, message.id) && !down(model) ? go(model, Raise({ id: message.id, on: true })) : go(model);
     case "RequestedJumpHandle": return go(model, RevealEvidence({ handle: message.handle }));
     case "ChangedLensMode": return go({ ...model, lensMode: message.mode });
     case "RequestedGenerateLens": return triggerLens();
@@ -907,6 +931,11 @@ const step = (model: AppModel, message: AppMessage): Return => {
       const restored = apply({ ...model, shown: m.restore(model.shown ?? {}, message.decided.inbox, message.id) }, message.decided, message.at);
       const said = say({ ...restored, focus: message.id }, "Put back");
       return also(waitSeen(said.model, message.id), ...(said.commands ?? []));
+    }
+    case "SucceededRaise": {
+      // The row moves at once: a raise is the owner's own act, like undo.
+      const moved = apply({ ...model, shown: m.restore(model.shown ?? {}, message.decided.inbox, message.id) }, message.decided, message.at);
+      return also(say(moved, message.on ? "Raised: it stays in Needs you until you put it away · e lowers it" : "Lowered: back where its own state puts it", "ok"), ...readAgain(moved));
     }
     case "FailedUndo": return say(model, message.status === 409 ? "That changed since: nothing undone" : message.message, "error");
     case "SucceededMarkSeen": return go(apply(model, message.decided, message.at));

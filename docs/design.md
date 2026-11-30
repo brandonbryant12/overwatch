@@ -34,7 +34,8 @@ Code for all of it lives in `web/`: tokens in `web/tokens.css`, styles in `web/p
    were (see section 5).
 8. **Few buttons, plain verbs, next to the reason.** On a problem, *What to do* sits under *What is happening*: the
    suggested next step, then Prepare a fix (when allowed), Investigate and Open in OpenCode, then "Or put it away:"
-   Done, Later…, Until worse, Mute…. Everything else is under More or on the keyboard.
+   Done, Later…, Until worse, Mute…. Raise (`e`) is the opposite of putting away: it keeps a problem in Needs you.
+   Everything else is under More or on the keyboard.
 
 ## 2. Tokens
 

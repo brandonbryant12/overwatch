@@ -32,6 +32,8 @@ export const Incident = Schema.Struct({
   environment: Schema.String,
   active: Schema.Boolean,
   group: Maybe(Schema.String),
+  /** The owner raised it: it stays in Needs you until it is put away or lowered. */
+  raised: Maybe(Schema.Boolean),
   decidedSeq: Maybe(Schema.Number),
   way: Maybe(Way),
   returned: Maybe(Schema.Struct({

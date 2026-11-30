@@ -52,7 +52,7 @@ export const Props = Schema.Struct({
 export type Props = typeof Props.Type;
 
 /** What the item's buttons ask for; the page decides what each means. */
-export const ItemAction = Schema.Literals(["done", "later", "worse", "never", "undo", "investigate", "open", "copyHandoff", "handoffSheet", "correct", "fix"]);
+export const ItemAction = Schema.Literals(["done", "later", "worse", "never", "undo", "investigate", "open", "copyHandoff", "handoffSheet", "correct", "fix", "raise", "lower"]);
 export type ItemAction = typeof ItemAction.Type;
 
 export const Model = Schema.Struct({});
@@ -268,6 +268,9 @@ const Decide = (h: H, i: Incident, d: ItemDetail | null, props: Props, next: str
       "div",
       { class: "decide-group" },
       canFix && Button(h, off, "fix", "Prepare a fix", "Have an agent choose and verify a fix (f)", true),
+      i.way == null && (i.raised
+        ? Button(h, off, "lower", "Lower", "Take back your raise; it goes where its own state puts it (e)")
+        : i.group !== "needsYou" && Button(h, off, "raise", "Raise to Needs you", "Worth a look: keep it in Needs you until you put it away (e)")),
       !running && Button(h, off, "investigate", done ? "Investigate again" : "Investigate", "Have independent agents look into it (i)", done === undefined),
       Button(h, off, "open", "Open in OpenCode", "Continue in an OpenCode session with this problem loaded (o)"),
       el(
@@ -380,14 +383,41 @@ const Diff = (h: H, text: string) =>
   );
 
 /** Fixes: the latest attempt in full (what changes, how it was checked, the draft pull request), earlier ones in a line. */
+/** Pull requests recorded against the problem (by an OpenCode session with ow_act link), newest first, one per address. */
+const linkedPulls = (d: ItemDetail | null) => {
+  const seen = new Set<string>();
+  return [...(d?.history ?? [])].reverse().flatMap((e) => {
+    const url = e.data.url, number = e.data.number, title = e.data.title;
+    if (e.kind !== "linked" || typeof url !== "string" || seen.has(url)) return [];
+    seen.add(url);
+    return [{ url, number: typeof number === "number" ? number : null, title: typeof title === "string" ? title : null, atMs: e.atMs }];
+  });
+};
+
 const FixBlock = (h: H, d: ItemDetail | null, wallNow: number) => {
   const list: ReadonlyArray<Fix> = [...(d?.fixes ?? [])].reverse();
-  if (!list.length) return null;
+  const pulls = linkedPulls(d);
+  if (!list.length && !pulls.length) return null;
   return el(
     h,
     "section",
     { class: ["block", "fixes"] },
-    el(h, "h2", { class: "block-title" }, "Fix"),
+    el(h, "h2", { class: "block-title" }, list.length ? "Fix" : "Pull requests"),
+    pulls.length > 0 &&
+      el(
+        h,
+        "ul",
+        { class: "pulls" },
+        ...pulls.map((p) =>
+          el(
+            h,
+            "li",
+            { attrs: { "data-pull": p.url }, on: [h.Key(p.url)] },
+            el(h, "a", { attrs: { href: p.url, target: "_blank", rel: "noopener" } }, p.number !== null ? `#${p.number}` : "Pull request", p.title ? ` ${p.title}` : ""),
+            el(h, "span", { class: "muted" }, `linked from OpenCode ${m.ago(p.atMs, wallNow)}`),
+          )
+        ),
+      ),
     ...list.map((f, n) =>
       el(
         h,
@@ -522,6 +552,7 @@ const ProblemView = (h: H, i: Incident, d: ItemDetail | null, props: Props, snap
     ),
     wayText !== null && el(h, "p", { class: "status-note" }, wayText, way?.reason ? ` Your note: “${way.reason}”.` : ""),
     i.returned != null && way == null && el(h, "p", { class: ["status-note", "back"] }, `It came back: ${i.returned.reason}`),
+    i.raised === true && way == null && el(h, "p", { class: ["status-note", "back"] }, "You raised this: it stays in Needs you until you put it away or lower it."),
     el(
       h,
       "div",

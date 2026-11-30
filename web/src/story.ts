@@ -189,6 +189,12 @@ export function story(i: Incident, d: ItemDetail | null, snapshot: Snapshot | nu
       case "comparison":
         if (data.regression) out.push({ atMs: e.atMs, text: `Staging showed it as new since its release`, who: "overwatch", tone: "bad" });
         break;
+      case "raised":
+        out.push({ atMs: e.atMs, text: data.on ? "You raised it: worth a look, so it stays in Needs you" : "You lowered it", who: "you", tone: "neutral" });
+        break;
+      case "linked":
+        out.push({ atMs: e.atMs, text: `A pull request was linked from OpenCode: ${typeof data.number === "number" ? `#${data.number}` : ""}${text("title") ? ` ${text("title")}` : ""}`.trim(), who: "agents", tone: "good", ...(text("url") ? { href: text("url") } : {}) });
+        break;
       case "lens":
         out.push({ atMs: e.atMs, text: "An agent drew a picture of the evidence", who: "agents", tone: "neutral" });
         break;

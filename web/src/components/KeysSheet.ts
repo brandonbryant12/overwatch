@@ -14,6 +14,7 @@ const KEY_GROUPS: ReadonlyArray<{ readonly title: string; readonly keys: Readonl
       ["w", "Later, until it gets worse"],
       ["n", "Never: back only if much worse or more severe"],
       ["u", "Undo the last way out"],
+      ["e", "Raise to Needs you, or lower again"],
       ["r", "Show what waits behind “N new”"],
     ],
   },

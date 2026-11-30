@@ -167,3 +167,25 @@ test("search folds Unicode case: ß matches SS, and an accented capital matches 
       assert.deepEqual((yield* search("échec")).items.map((i) => i.id), ["inc_1"]);
     }),
   ));
+
+test("raise keeps a quiet problem in Needs you until it is lowered or put away; link records a pull request on it", () =>
+  inRig(() =>
+    Effect.gen(function* () {
+      const store = yield* Store;
+      yield* store.tx((w) => w.run("UPDATE incidents SET active = 0 WHERE id = 'inc_1'")).pipe(Effect.orDie);
+      const group = Effect.map(inbox, (x) => Object.entries(x.groups).find(([, ids]) => ids.includes("inc_1"))?.[0] ?? null);
+      assert.equal(yield* group, "quiet");
+      yield* act("inc_1", { action: "raise" }, null);
+      assert.equal(yield* group, "needsYou");
+      yield* act("inc_1", { action: "lower" }, null);
+      assert.equal(yield* group, "quiet");
+      yield* act("inc_1", { action: "raise" }, null);
+      yield* act("inc_1", { action: "done" }, null);
+      assert.equal(yield* group, null, "a way out ends the raise");
+      assert.match(yield* refused(act("inc_1", { action: "raise" }, null)), /put away/);
+      assert.match(yield* refused(act("inc_1", { action: "link", url: "https://example.com/not-a-pull" }, null)), /pull request address/);
+      yield* act("inc_1", { action: "link", url: "https://github.example/acme/shop/pull/12", title: "Restore the payments timeout" }, null);
+      const linked = (yield* detail("inc_1")).history.find((e) => e.kind === "linked");
+      assert.deepEqual(linked?.data, { url: "https://github.example/acme/shop/pull/12", number: 12, title: "Restore the payments timeout" });
+    }),
+  ));
