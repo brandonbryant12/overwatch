@@ -23,7 +23,7 @@ import { releaseContext } from "./releases.ts";
 import { after, emptyFolder, type OpenCode, OpenCodeClient } from "./opencode.ts";
 import { clean, errorText } from "./redact.ts";
 import { type Full, json, type Clean, Store, type Writer, sql } from "./store.ts";
-import { type Code, type RunContext, Tools } from "./tools.ts";
+import { type Code, minutesOf, type RunContext, Tools } from "./tools.ts";
 
 /** Sessions actively driven at once, across the trial, readings, challengers, answers and the fixer. */
 export const SLOTS = 2;
@@ -65,15 +65,13 @@ const AGENT = { investigator: "ow-investigator", challenger: "ow-challenger", re
 type Role = keyof typeof AGENT;
 const id = (prefix: string) => `${prefix}_${randomBytes(12).toString("hex")}`;
 const notConfigured = "OpenCode is not configured and has not registered itself";
-/** A run's time limit in words: the default as it has always been said, a configured one as its number. */
-const minutesOf = (runMs: number) => (runMs === 300_000 ? "five minutes" : `${Math.round(runMs / 60_000)} minutes`);
-const runMs = Effect.map(Effect.serviceOption(AppConfig), (c) => (c._tag === "Some" ? c.value.opencode.runMs : LIMITS.runActiveMs));
 
 /** A run's row and its tool context, stored before anything is sent: its role, slot, evidence namespace and deadline. */
-const openRun = Effect.fnUntraced(function* (t: { jobId: string; role: Role; slot?: number | null; workId?: string | null; code?: Code; context: Omit<RunContext, "deadline" | "role"> }, existing?: string) {
+const openRun = Effect.fnUntraced(function* (t: { jobId: string; role: Role; slot?: number | null; workId?: string | null; code?: Code; limitMs?: number; context: Omit<RunContext, "deadline" | "role" | "limitMs"> }, existing?: string) {
   const store = yield* Store;
   const tools = yield* Tools;
-  const deadline = clock.mono() + (yield* runMs);
+  // An investigation's readings and challenger get the configured time (30 minutes unless set); every other session five.
+  const limitMs = t.limitMs ?? LIMITS.runActiveMs, deadline = clock.mono() + limitMs;
   const prior = existing ? yield* store.get<{ id: string }>("SELECT id FROM runs WHERE session_id = ?", existing) : undefined;
   const runId = prior?.id ?? id("run"), sessionId = existing ?? id("ses");
   yield* store.tx((w) => Effect.gen(function* () {
@@ -83,7 +81,7 @@ const openRun = Effect.fnUntraced(function* (t: { jobId: string; role: Role; slo
         runId as Clean, t.jobId as Clean, attempt, sessionId as Clean, json(t.code ?? {}), clock.now(), t.role as Clean, t.slot ?? null, (t.workId ?? null) as Clean | null);
       if (t.workId) yield* w.run("UPDATE work SET run_id = ? WHERE id = ?", runId as Clean, t.workId as Clean);
       yield* w.event("run", runId as Clean, { job: t.jobId, role: t.role, slot: t.slot ?? null, session: sessionId }); }));
-  tools.contexts.set(runId, { ...t.context, deadline, role: t.role });
+  tools.contexts.set(runId, { ...t.context, deadline, limitMs, role: t.role });
   tools.authored.set(runId, []);
   return { runId, sessionId, deadline, permit: store.permit("peer", runId, { session: sessionId }) }; });
 
@@ -97,7 +95,9 @@ const settled = (oc: OpenCode, session: string, message: string, deadline: numbe
 
 export interface Talk {
   jobId: string; role: Role; slot?: number | null; workId?: string | null; title: string; prompt: string; nudge: string;
-  context: Omit<RunContext, "deadline" | "role">; code?: Code; heard?: (said: string) => void;
+  context: Omit<RunContext, "deadline" | "role" | "limitMs">; code?: Code; heard?: (said: string) => void;
+  /** How long each session of it may run; five minutes when not said. */
+  limitMs?: number;
 }
 /**
  * The one session driver, for readings, challenges, the trial and the fixer: a prompt and a nudge, then one fresh
@@ -137,7 +137,7 @@ export const converse = Effect.fn("converse")(function* (emptyDir: string, t: Ta
       const e = Cause.squash(outcome.cause);
       if (Predicate.isTagged(e, "Unavailable") && !(yield* filed(s.runId))) return yield* (e as Unavailable);
       if (Predicate.isTagged(e, "Expired")) yield* Effect.forkDetach(Effect.flatMap(s.permit, (p) => oc.interrupt(p, s.sessionId)).pipe(Effect.ignore));
-      reason = Predicate.isTagged(e, "Expired") ? `its ${minutesOf(yield* runMs)} ran out; the session was interrupted` : Predicate.isTagged(e, "Unavailable") ? reason : `OpenCode failed: ${errorText(e, 300)}`;
+      reason = Predicate.isTagged(e, "Expired") ? `its ${minutesOf(t.limitMs ?? LIMITS.runActiveMs)} ran out; the session was interrupted` : Predicate.isTagged(e, "Unavailable") ? reason : `OpenCode failed: ${errorText(e, 300)}`;
     }
     if (yield* filed(s.runId)) return { runId, filed: true, reason: null, tries, nudges };
   }
@@ -394,7 +394,7 @@ export class Agents extends Context.Service<Agents, AgentsShape>()("overwatch/Ag
         const { code, repo } = yield* codeOf(frozen.revision, frozen.app);
         const databases = dbsOf(frozen.app, frozen.environment);
         const r = yield* converse(emptyDir, {
-          jobId: job.id, role, slot: work.slot, workId: work.id, code, context: { telemetry: frozen.telemetry, repo, databases, app: frozen.app, environment: frozen.environment, subject: job.subject },
+          jobId: job.id, role, slot: work.slot, workId: work.id, code, limitMs: config.opencode.investigationMs, context: { telemetry: frozen.telemetry, repo, databases, app: frozen.app, environment: frozen.environment, subject: job.subject },
           title: `Overwatch ${role === "investigator" ? `reading ${work.slot}/${frozen.planned}` : "challenge"}: ${frozen.app}/${frozen.environment}`,
           prompt: role === "investigator" ? readerPrompt(frozen, work.slot!, databases, yield* releaseContext(job.subject)) : challengerPrompt(frozen, yield* claims(job.id), databases), nudge: NUDGE[role],
         }).pipe(Effect.catchTag("Unavailable", (e) => Effect.as(defer(work, e), null)));
@@ -443,7 +443,7 @@ export class Agents extends Context.Service<Agents, AgentsShape>()("overwatch/Ag
         if (Cause.hasInterruptsOnly(outcome.cause)) return yield* Effect.failCause(outcome.cause as Cause.Cause<never>);
         const e = Cause.squash(outcome.cause);
         if (Predicate.isTagged(e, "Unavailable")) return yield* defer(work, e);
-        const reason = Predicate.isTagged(e, "Expired") ? `${minutesOf(yield* runMs)} passed without an answer` : `no answer: ${errorText(e, 300)}`;
+        const reason = Predicate.isTagged(e, "Expired") ? "five minutes passed without an answer" : `no answer: ${errorText(e, 300)}`;
         yield* store.tx((w) => Effect.gen(function* () {
             yield* w.run("UPDATE asks SET state = 'failed', reason = ? WHERE key = ?", reason as Clean, ask.key as Clean);
             yield* w.run("UPDATE work SET state = 'missing', reason = ? WHERE id = ?", reason as Clean, work.id as Clean);

@@ -39,6 +39,8 @@ export interface RunContext {
   readonly telemetry: Readonly<Record<string, ReadonlyArray<{ at: number; text: string; origin?: Origin }>>>;
   readonly repo: string | null;
   readonly deadline: number;
+  /** How long the run was given, for saying so when it has passed. Absent: the default for every session. */
+  readonly limitMs?: number;
   readonly role?: "investigator" | "challenger" | "responder" | "fixer";
   readonly options?: Options;
   readonly databases?: ReadonlyArray<DbTarget>;
@@ -129,6 +131,8 @@ const decode = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, input: u
   ) as Effect.Effect<S["Type"], Refusal>;
 
 const refusal = (message: string) => new Refusal({ message });
+/** A run's time limit in words: the default as it has always been said, any other as its number. */
+export const minutesOf = (limitMs: number) => (limitMs === LIMITS.runActiveMs ? "five minutes" : `${Math.round(limitMs / 60_000)} minutes`);
 
 /** Pieces one telemetry call returns at most. */
 const PAGE = 50;
@@ -492,7 +496,7 @@ export class Tools extends Context.Service<Tools, ToolsShape>()("overwatch/Tools
         const context = run ? contexts.get(run.id) : undefined;
         if (!run || run.state !== "active" || !context) return yield* refusal("this session has no active Overwatch investigation");
         if (run.calls >= maxCalls) return yield* refusal(`this investigation has used its ${maxCalls} tool calls`);
-        if (clock.mono() >= context.deadline) return yield* refusal(`this investigation's ${cfg._tag === "Some" && cfg.value.opencode.runMs !== LIMITS.runActiveMs ? `${Math.round(cfg.value.opencode.runMs / 60_000)} minutes` : "five minutes"} have passed`);
+        if (clock.mono() >= context.deadline) return yield* refusal(`this investigation's ${minutesOf(context.limitMs ?? LIMITS.runActiveMs)} have passed`);
         authored.get(run.id)?.push(JSON.stringify(args ?? null));
         yield* store.tx((w) => Effect.andThen(w.run("UPDATE runs SET calls = calls + 1 WHERE id = ?", run.id as Clean), w.event("run", run.id as Clean, { tool: name, call: run.calls + 1 })));
         const pinned = JSON.parse(run.code) as Code;

@@ -221,7 +221,7 @@ export class Trial extends Context.Service<Trial, TrialShape>()("overwatch/Trial
 
 /** GET /v2/bench: earlier runs of the benchmark, newest first, so one model can be set against another. */
 export const benchRuns = Effect.fnUntraced(function* (limit = 30) {
-  return (yield* sql.all<{ id: string; model: string; at_ms: number; report: string }>("SELECT id, model, at_ms, report FROM bench_runs ORDER BY at_ms DESC, id LIMIT ?", Math.min(Math.max(1, limit), 200)))
+  return (yield* sql.all<{ id: string; model: string; at_ms: number; report: string }>("SELECT id, model, at_ms, report FROM bench_runs ORDER BY at_ms DESC, rowid DESC LIMIT ?", Math.min(Math.max(1, limit), 200)))
     .map((r) => ({ id: r.id, model: r.model, atMs: r.at_ms, ...(JSON.parse(r.report) as { summary: BenchSummary; cases: ReadonlyArray<BenchCaseReport> }) })); });
 
 /** Automation is approved for one model (and this trial): a trial of another model never approves it. */

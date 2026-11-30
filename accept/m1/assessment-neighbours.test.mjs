@@ -134,7 +134,9 @@ test("A12 an expired manual reading releases its slot for an owner reply", async
     const { until, job } = await import("../m3/rig.mjs")
     await until(x, () => busy === 2, "two readers did not start")
     const q = await send(x, "ask", { subject: x.subject, text: "Report state", mode: "new" })
-    await x.advance(300001, 0)
+    // Retargeted 2026-11-30: the owner set an investigation's readings to 30 minutes by default (opencode.minutes);
+    // every other session keeps five. The guarantee is unchanged: an expired reading gives its slot back.
+    await x.advance(1800001, 0)
     await until(
       x,
       async () => (await job(x, q.jobId)).turns[0]?.answer === "Ready",

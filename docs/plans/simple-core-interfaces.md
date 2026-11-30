@@ -290,7 +290,8 @@ learn is kept for the next one; nothing is on a weekly cadence. Earlier revision
 ### Configuration and budgets
 
 `github` (boolean, default true): whether the host is read through `gh`. `opencode.toolCalls` is 8 to 60, default 16
-(was 8 to 24, default 8). `opencode.minutes` is 5 to 30, default 5: a run's deadline. A `gh` call is a read, run
+(was 8 to 24, default 8). `opencode.minutes` is 5 to 60, default 30: the deadline of a reading or the challenger of an investigation; every
+other session (an answer, the trial, the benchmark, the fixer) keeps five minutes. A `gh` call is a read, run
 without an intent, only when it is `pr|repo|run view|list|diff|checks` or `gh api` without a method, field or input
 flag; every other `gh` call remains an outbound effect with a committed intent.
 

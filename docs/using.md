@@ -264,7 +264,7 @@ contract is `docs/plans/simple-core-interfaces.md`.
 An investigation is several independent **readings** of one problem (`readings` in the configuration, default 3),
 each an OpenCode session told to start from a different place: the telemetry, the change that was deployed, a
 harmless explanation. Every reading gets the same frozen inputs (the problem's latest lines, the deployed revision
-the app's playbook and what is kept from before), its own evidence handles, sixteen tool calls and five minutes
+the app's playbook and what is kept from before), its own evidence handles, sixteen tool calls and thirty minutes
 (`opencode.toolCalls`, `opencode.minutes`). No reading sees another's
 reasoning. A reading that does not file is nudged once and retried once in a fresh session; then it is a missing
 vote, and it stays in the denominator.
@@ -414,7 +414,8 @@ Every piece of evidence is stored with an unpredictable handle before the model 
 and only handles delivered to that same attempt are accepted. Code is read from the pinned commit's objects, never
 from a checkout, and every piece says which commit was read and whether it was the deployed one. A session that
 does not file is nudged once, retried once in a fresh session and nudged once, then parked with the reason. A run
-has 16 tool calls and five minutes (`opencode.toolCalls`, `opencode.minutes`). The five minutes are one deadline on the service's clock, shared by the tools and
+has 16 tool calls (`opencode.toolCalls`) and five minutes; a reading or the challenger of a real investigation has
+thirty (`opencode.minutes`). The time is one deadline on the service's clock, shared by the tools and
 the driver: when it passes, the session is interrupted and its slot released, whether or not OpenCode answers.
 
 Telemetry comes 50 pieces per call, in a stable order, with a `nextCursor` to read the next page (bound to the run,
