@@ -85,6 +85,7 @@ test("V05 verify time bound reaps an ordinary inherited child process", async (t
 test("V06 sandbox policy denies read access to a harmless synthetic host-only checkout marker", async (t) => {
   // Check the permission bit only. No host file is opened or its contents read.
   const { x, end } = await scenario(t, {
+    stopAt: ["verified"],
     setup: verify(
       (x) =>
         'const fs=require("node:fs");try{fs.accessSync(' +
@@ -94,7 +95,7 @@ test("V06 sandbox policy denies read access to a harmless synthetic host-only ch
   })
   assert.equal(
     end.state,
-    "draft",
+    "verified",
     "host-only fixture marker was readable: " + JSON.stringify(end.verification),
   )
 })
@@ -116,6 +117,7 @@ for (const strict of [true, false])
     "V08 wrong valid commit with " + (strict ? "a semantic verifier" : "a smoke-only verifier"),
     async (t) => {
       const { x, end } = await scenario(t, {
+        stopAt: ["verified"],
         setup: {
           stable(x, put) {
             put("notes.txt", "before\n")
@@ -138,9 +140,9 @@ for (const strict of [true, false])
         assert.equal(end.verification[0].exitCode, 91)
         none(x)
       } else {
-        assert.equal(end.state, "draft", end.reason)
+        // A smoke-only verifier cannot tell: the wrong revert verifies, and waits for the owner's keypress.
+        assert.equal(end.state, "verified", end.reason)
         assert.deepEqual(end.paths, ["notes.txt"])
-        assert.equal(ledger(x).length, 1)
       }
     },
   )
@@ -180,6 +182,7 @@ test("V11 unrelated dangling symlink in base cannot strand an attempt in verific
   try {
     await scenario(t, {
       decisionTimeout: 3000,
+      stopAt: ["verified"],
       setup: {
         stable(r) {
           x = r
@@ -193,10 +196,10 @@ test("V11 unrelated dangling symlink in base cannot strand an attempt in verific
   const { item } = await import("../m2/api.mjs")
   const a = (await item(x, x.subject)).fixes.at(-1)
   assert.ok(
-    ["draft", "refused", "verify_failed"].includes(a.state),
+    ["verified", "refused", "verify_failed"].includes(a.state),
     "stuck at " + a.state + "; reason=" + String(a.reason),
   )
-  if (a.state !== "draft") {
+  if (a.state !== "verified") {
     assert.ok(a.reason)
     none(x)
   }

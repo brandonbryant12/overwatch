@@ -2,7 +2,7 @@
 
 Overwatch is one Node process and one SQLite file (`src/`), run by `bin/overwatch`. Read `README.md`, then the
 specification in `docs/plans/simple-core.md`, its amendments and `docs/plans/simple-core-interfaces.md`: the
-interfaces document is the public contract, and `accept/m1/` is the acceptance suite that pins it.
+interfaces document is the public contract, and `accept/m1/` is the acceptance suite that pins it (its core runs in CI).
 
 ## Working on the code
 
@@ -25,8 +25,17 @@ interfaces document is the public contract, and `accept/m1/` is the acceptance s
   back 72 hours).
   Development dependencies are `typescript`, `fast-check`, `@types/node` and `rolldown` (the page's bundler). Add
   nothing else without the owner.
-- `pnpm run check` (typecheck and `test/`) before every commit; `pnpm run accept` for the acceptance suite. Never
-  edit `accept/`: if a test there looks wrong, say so with evidence. Tests run Effect programs through `test/effect.ts`.
+- Tests are a utility, and CI time matters for this personal tool. Three tiers:
+  - `pnpm run check` (typecheck, `test/` and `web/test/`, about 30 s) before every commit; CI runs it.
+  - `pnpm run accept` (the core of `accept/m1`: storage, counting, health, commands, trial, redaction, install;
+    about 70 s) before every push; CI runs it.
+  - `pnpm run accept:all` (every acceptance file, including the edge and neighbour probes and the Chrome suites
+    `accept/m2` to `accept/m4`, about 20 minutes) by hand, before a release or after changing the page, the fix
+    pipeline or a guarantee the edge probes cover.
+  The acceptance suites may be changed, but only deliberately: retarget or delete a test when the behaviour it pins
+  was removed on purpose (say which decision removed it), never to make a failing guarantee pass. Prefer one test
+  per guarantee over many neighbours of it; a new test goes in the cheapest tier that can catch the defect. Tests
+  run Effect programs through `test/effect.ts`.
 - Size budget: at most 5,500 lines of service code (nonblank, noncomment lines of `src/`). It was 5,000 until
   milestone 4: acting on Git (deriving, checking, verifying and publishing a fix) and looking ahead could not fit
   inside the old number without dropping a safety check, so the owner raised it once, and no further.

@@ -84,10 +84,11 @@ export const doctor = Effect.fn("doctor")(function* (store: StoreShape | null, e
   const roles: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
     ["agent", "ow-investigator", [...read, "ow_finding"]], ["agent:challenger", "ow-challenger", [...read, "ow_challenge"]],
     ["agent:responder", "ow-responder", read], ...(fixer ? [["agent:fixer", "ow-fixer", ["ow_telemetry", "ow_proposal"]] as const] : [])];
+  // The catalog fills all at once: wait for it once (until the investigator, always configured, is in it), then judge every role from that read.
+  const agents = yield* Effect.cached(Effect.flatMap(need, (peer) => settled(peer.agents(emptyDir), (l) => l.some((a) => a.id === "ow-investigator"))));
   for (const [id, name, tools] of roles) {
     yield* check(id, `Add the ${name} agent (deny all, allow ${tools.map((t) => `ow_${t}`).join(", ")}) to your OpenCode configuration; see docs/setup.md`, Effect.gen(function* () {
-      const peer = yield* need;
-      const agent = (yield* settled(peer.agents(emptyDir), (l) => l.some((a) => a.id === name))).find((a) => a.id === name || a.name === name);
+      const agent = (yield* agents).find((a) => a.id === name || a.name === name);
       if (!agent) return yield* failed(`OpenCode has no ${name} agent`);
       const rules = (Array.isArray(agent.permissions) ? agent.permissions : []) as Array<Record<string, unknown>>;
       const effectOf = (action: string) => rules.findLast((r) => glob(String(r.action ?? "")).test(action) && String(r.resource ?? "*") === "*")?.effect ?? "allow";

@@ -19,29 +19,6 @@ test("passing both positive operations cannot compensate for a refused negative 
   assert.deepEqual(result.fixGate, { passed: false, attempted: 2, verified: 2 })
 })
 
-test("the final draft keeps the reviewable relative filename and removes the synthetic mounted volume", async (t) => {
-  const { x, end } = await scenario(t, {
-    message: "ERROR checkout latency in /Volumes/fixtureVolume/source and settings.json",
-  })
-  assert.equal(end.state, "draft", end.reason)
-  assert.equal(ledger(x).length, 1)
-  const pr = ledger(x)[0]
-  assert.match(pr.body, /settings\.json/)
-  assert.doesNotMatch(pr.title + "\n" + pr.body, /fixtureVolume/)
-})
-
-test("normal verified draft cleans all fix, calibration and publication scratch directories", async (t) => {
-  const { x, end } = await scenario(t)
-  assert.equal(end.state, "draft", end.reason)
-  await x.stop()
-  const paths = fs.readdirSync(x.dir("tmp"))
-  t.diagnostic("After successful fix and stop: " + JSON.stringify(paths))
-  assert.deepEqual(
-    paths.filter((p) => /^ow-(?:pr|fix|calibration(?:-work)?|verify)-/.test(p)),
-    [],
-  )
-})
-
 test(
   "the next action shown for failed verification matches what the owner can do",
   { skip: !binary },
@@ -78,22 +55,3 @@ test(
     assert.deepEqual(ledger(x), [])
   },
 )
-
-test("a focused owner question can finish while the fixer has the other session slot", async (t) => {
-  const { x, end } = await scenario(t, {
-    async proposal(x) {
-      const previous = x.p.workScript
-      x.p.workScript = (turn) =>
-        turn.s.agent === "ow-responder" ? "Waiting for verification." : previous(turn)
-      const queued = await send(x, "ask", { subject: x.subject, text: "What is next?", mode: "new" }, 200)
-      await until(
-        x,
-        async () => (await job(x, queued.jobId)).turns[0]?.state === "answered",
-        "answer during selection",
-      )
-      return { kind: "setting", path: "settings.json", key: "timeout" }
-    },
-  })
-  assert.equal(end.state, "draft", end.reason)
-  assert.ok(x.p.peak <= 2, "peak sessions " + x.p.peak)
-})

@@ -75,6 +75,7 @@ async function scenario(
     afterFinding,
     onHost,
     decisionTimeout,
+    stopAt = [],
     initialRolloutLine,
     expectedRefusal = false,
     codeForReaders,
@@ -194,7 +195,7 @@ async function scenario(
       }
       const a = await read()
       return (
-        ["draft", "blocked", "refused", "verify_failed", "ineligible", "stale", "declined"].includes(
+        ["draft", "blocked", "refused", "verify_failed", "ineligible", "stale", "declined", ...stopAt].includes(
           a.state,
         ) && a
       )

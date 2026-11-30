@@ -91,8 +91,8 @@ bin/overwatch install --config ~/.config/overwatch/config.json  # run it at logi
 ```sh
 pnpm install          # the tools, and the page built into web/dist
 pnpm run build:web    # build the page again after changing web/src
-pnpm run check        # typecheck (service and page) and the tests in test/ and web/test/
-pnpm run accept       # the milestone 1 acceptance suite in accept/m1 (M1_LONG=1 for the release run)
-node --no-warnings --test --test-concurrency=2 accept/m2/*.test.mjs   # the page contract (system Chrome; build first)
+pnpm run check        # typecheck (service and page) and the unit tests in test/ and web/test/ (~30 s; CI)
+pnpm run accept       # the core service acceptance suite in accept/m1 (~70 s; CI)
+pnpm run accept:all   # every acceptance file, including edge probes and the Chrome page suites (~20 min; by hand)
 node --experimental-strip-types --no-warnings test/real/screenshots.ts  # screenshots of the demo
 ```

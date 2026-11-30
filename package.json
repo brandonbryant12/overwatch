@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts web/test/*.test.ts",
     "check": "pnpm run typecheck && pnpm test",
-    "accept": "node --no-warnings --test --test-concurrency=2 accept/m1/*.test.mjs",
+    "accept": "node --no-warnings --test --test-concurrency=4 accept/m1/commands.test.mjs accept/m1/storage.test.mjs accept/m1/counts.test.mjs accept/m1/health.test.mjs accept/m1/trial.test.mjs accept/m1/redaction.test.mjs accept/m1/fixtures.test.mjs accept/m1/installation-review.test.mjs accept/m1/m5-provider-page.test.mjs accept/m1/m5-observations.test.mjs accept/m1/temp-fixture.test.mjs accept/m1/m5-temp.test.mjs",
+    "accept:all": "node --no-warnings --test --test-concurrency=4 accept/m1/*.test.mjs accept/*.test.mjs && node --no-warnings --test --test-concurrency=2 accept/m2/*.test.mjs accept/m3/*.test.mjs accept/m4/*.test.mjs",
     "build:web": "node --experimental-strip-types --no-warnings scripts/build-web.ts",
     "prepare": "node --experimental-strip-types --no-warnings scripts/build-web.ts --optional"
   },
