@@ -150,8 +150,7 @@ export const seedDemo = Effect.gen(function* () {
 type Spec = { subject: string; tag: string; title: string; told: [string, string, string, string]; lines: string[]; diff: string; votes: Array<[string, string, string, string]>; upheld: string; db?: string };
 /** The production timeout: three readings (two real, one dissent) and a challenger that upheld. */
 const TIMEOUT: Spec = {
-  subject: "inc_d0c4ab11", tag: "d0c4ab11", title: "ERROR checkout: payments timeout after 300ms",
-  told: ["Card payments time out since the a1b2c3d release", "Since a1b2c3d went to production, checkout gives the payment provider 300 ms instead of 3 seconds. The provider usually answers in 400 to 900 ms, so about one payment in six fails and the customer sees an error.", "Customers cannot pay at checkout", "Restore timeout_ms to 3000 and watch the failure rate"],
+  subject: "inc_d0c4ab11", tag: "d0c4ab11", title: "ERROR checkout: payments timeout after 300ms", told: ["Card payments time out since the a1b2c3d release", "Since a1b2c3d went to production, checkout gives the payment provider 300 ms instead of 3 seconds. The provider usually answers in 400 to 900 ms, so about one payment in six fails and the customer sees an error.", "Customers cannot pay at checkout", "Restore timeout_ms to 3000 and watch the failure rate"],
   lines: ["ERROR checkout: payments timeout after 300ms (POST /v2/authorize, attempt 1)", "ERROR checkout: payments timeout after 300ms (POST /v2/authorize, attempt 2)"],
   diff: "config/payments.yaml @ a1b2c3d\n- timeout_ms: 3000\n+ timeout_ms: 300",
   db: JSON.stringify([{ state: "active", wait_event: "ClientRead", count: 14, max_ms: 312 }, { state: "idle in transaction", wait_event: "Lock", count: 3, max_ms: 890 }]),
@@ -162,8 +161,7 @@ const TIMEOUT: Spec = {
   upheld: "The 300 ms limit matches the cut-off of every failed call; the provider answered within 900 ms throughout.", };
 /** The connection pool: three of three real, upheld, observed. Eligible, so it has a draft fix. */
 const POOL: Spec = {
-  subject: "inc_d0c0db05", tag: "d0c0db05", title: "ERROR orders: no free database connection (pool of 5 exhausted)",
-  told: ["Orders wait for a database connection after the pool shrank", "The a1b2c3d release lowered the orders database pool from 20 connections to 5. At busy moments up to 41 requests queue for those 5, and the ones that wait too long fail.", "Some orders fail at busy times", "Restore pool_size to 20 and watch the waiting count"],
+  subject: "inc_d0c0db05", tag: "d0c0db05", title: "ERROR orders: no free database connection (pool of 5 exhausted)", told: ["Orders wait for a database connection after the pool shrank", "The a1b2c3d release lowered the orders database pool from 20 connections to 5. At busy moments up to 41 requests queue for those 5, and the ones that wait too long fail.", "Some orders fail at busy times", "Restore pool_size to 20 and watch the waiting count"],
   lines: ["ERROR orders: no free database connection (pool of 5 exhausted, 41 waiting)", "ERROR orders: no free database connection (pool of 5 exhausted, 38 waiting)"],
   diff: 'config/database.json @ a1b2c3d\n- "pool_size": 20,\n+ "pool_size": 5,',
   votes: [

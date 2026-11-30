@@ -88,8 +88,7 @@ export const doctor = Effect.fn("doctor")(function* (store: StoreShape | null, e
   const agents = yield* Effect.cached(Effect.flatMap(need, (peer) => settled(peer.agents(emptyDir), (l) => l.some((a) => a.id === "ow-investigator"))));
   for (const [id, name, tools] of roles) {
     yield* check(id, `Add the ${name} agent (deny all, allow ${tools.map((t) => `ow_${t}`).join(", ")}) to your OpenCode configuration; see docs/setup.md`, Effect.gen(function* () {
-      const agent = (yield* agents).find((a) => a.id === name || a.name === name);
-      if (!agent) return yield* failed(`OpenCode has no ${name} agent`);
+      const agent = (yield* agents).find((a) => a.id === name || a.name === name) ?? (yield* failed(`OpenCode has no ${name} agent`));
       const rules = (Array.isArray(agent.permissions) ? agent.permissions : []) as Array<Record<string, unknown>>;
       const effectOf = (action: string) => rules.findLast((r) => glob(String(r.action ?? "")).test(action) && String(r.resource ?? "*") === "*")?.effect ?? "allow";
       const others = ["bash", "edit", "read", "webfetch", "ow_other", ...[...read, "ow_finding", "ow_challenge", "ow_proposal"].filter((t) => !tools.includes(t)).map((t) => `ow_${t}`)];
