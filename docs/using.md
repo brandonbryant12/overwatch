@@ -102,8 +102,9 @@ Every polling interval, for each source that is due:
 
 - **Kubernetes**: lists the pods (the one call that also tells a signed-out cluster from a working one), reads each
   container's logs since the checkpoint minus a two-minute overlap (current and previous instance, up to 20 pods in
-  UID order and 4 MiB per call), lists the pods again, then reads the namespace's warning events, the workloads'
-  running revision and how many pods are not ready, and memory against the pods' own limits. After a sleep it
+  UID order and 4 MiB per call), lists the pods again, then reads warning Events for selected pods, their direct
+  controllers, and selected Deployments when workloads are enabled. It also measures pod readiness and memory
+  against the pods' own limits. Legacy Event replies with no object reference remain namespace-scoped. After a sleep it
   catches up in six-hour slices, up to 14 days.
 - **Datadog**: searches logs page by page in six-hour slices with a five-minute overlap, reads monitors and the
   configured metric.
@@ -114,7 +115,8 @@ older than the 14-day floor is read, even inside an overlap.
 Each line or log that is a problem counts once against an incident for its app, environment, source and problem.
 The words error, fatal, panic, exception and critical (whole words, any case) make an error, which affects health;
 warn and warning are counted and kept but do not change health. Numbers, IDs, quoted values and times do not split a
-problem. Only new records are counted against the 50,000 per slice: a replayed record (its key is already stored)
+problem. Structured JSON logs use the message or `msg` field and the reported severity when recognized. The kept
+evidence is the redacted original line. Only new records are counted against the 50,000 per slice: a replayed record (its key is already stored)
 or one inside an interval that already hit the limit is passed over first, so it can never use up a fresh
 record's room.
 
@@ -122,6 +124,10 @@ A count is a lower bound (`exact: false`, shown as `N+`) whenever Overwatch know
 passed the storm limit; lines counted earlier were lost (rotation); a read was ambiguous; or a reading was not fully
 measured while the problem was active (any `gap`, `capped` or `failed` coverage, or the older-than-14-days gap).
 Once a lower bound, always a lower bound: a later complete read does not reconstruct what was missed.
+
+Kubernetes Event series retain the provider's cumulative count and count later increases once. Hourly bars use the
+provider's observation times. A series whose first and last times fall in the same hour can be counted there. When a
+series spans hours, only its latest provable occurrence is added to the corresponding bar for that observation.
 
 A slice is committed in one transaction with its coverage, readings, any deploy and the checkpoint: a crash before
 the commit changes nothing, and reading the same lines again adds nothing. Catching up, each six-hour slice commits
@@ -153,8 +159,9 @@ fully measured, or a catch-up after a sleep starts the count again. Then it is q
 it no longer holds health in `attention`. A new occurrence makes it active again. Every pass, read or failed, is one
 interval: a failed one gives every gauge an unmeasured sample, so a failure can never complete a recovery.
 
-A **deploy** is recorded when the running revision changes (the pod template's `overwatch.dev/revision` annotation,
-or an image tag that is a commit SHA), with the revision it replaced and its place in the event log.
+A **deploy** is recorded when all selected Deployments report the same new revision, through the pod template's
+`overwatch.dev/revision` annotation or a commit-SHA image tag. Mutable tags, image digests alone, and mixed revisions
+leave attribution unknown. Pod readiness is still measured.
 
 ## Health
 

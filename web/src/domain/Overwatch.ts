@@ -172,7 +172,7 @@ export const Snapshot = Schema.Struct({
     missed: Maybe(Schema.Number),
   })),
   metrics: Schema.Array(Schema.Struct({ source: Schema.String, name: Schema.String, value: Schema.Number, breach: Schema.Boolean })),
-  deploys: Schema.Array(Schema.Struct({ app: Schema.String, environment: Schema.String, revision: Schema.String, previous: Maybe(Schema.String), seq: Schema.Number })),
+  deploys: Schema.Array(Schema.Struct({ app: Schema.String, environment: Schema.String, revision: Schema.String, previous: Maybe(Schema.String), seq: Schema.Number, atMs: Maybe(Schema.Number) })),
   outlook: Maybe(Outlook),
   causes: Schema.Array(Schema.Struct({ kind: Schema.String, sources: Schema.Array(Schema.String), fix: Maybe(Schema.String) })),
   jobs: Maybe(Schema.Array(Job)),

@@ -57,11 +57,11 @@ export const doctor = Effect.fn("doctor")(function* (store: StoreShape | null, e
   yield* check("gh", "Install the GitHub CLI (gh) and sign in: gh auth login", Effect.map(Effect.all([ok("gh", ["--version"], "gh"), ok("gh", ["auth", "status"], "gh auth")]), ([v, a]) => `${v}; ${a}`));
   const proxy = process.env.HTTPS_PROXY || process.env.https_proxy || null;
   const registry = (process.env.npm_config_registry || "https://registry.npmjs.org/").replace(/\/+$/, "");
-  yield* check("proxy", `Check the proxy (HTTPS_PROXY) and the registry setting (npm config get registry): ${registry}`, Effect.gen(function* () {
-    const r = yield* http.get(`${registry}/-/ping`).pipe(Effect.timeout("10 seconds"));
+  yield* check("proxy", `Check the proxy (HTTPS_PROXY) and the registry setting (npm config get registry): ${registry}`, Effect.scoped(Effect.gen(function* () {
+    const r = yield* http.pipe(HttpClient.withScope).get(`${registry}/-/ping`);
     yield* r.text.pipe(Effect.ignore);
     if (r.status < 200 || r.status >= 300) return yield* failed(`the registry answered ${r.status}${r.status === 401 || r.status === 403 ? ": its credentials were refused" : ""}`);
-    return `registry ${registry.replace(/\/\/[^@/]*@/, "//")} answered; proxy ${proxy ? new URL(proxy).host : "none"}`; }));
+    return `registry ${registry.replace(/\/\/[^@/]*@/, "//")} answered; proxy ${proxy ? new URL(proxy).host : "none"}`; })).pipe(Effect.timeout("10 seconds")));
   yield* check("native", "Install OpenCode 2.4.1 so the opencode binary is on PATH", Effect.gen(function* () {
     const v = yield* ok("opencode", ["--version"], "opencode --version");
     if (!/(?:^|[^\d.])2\.\d+\.\d+/.test(v)) return yield* failed(`unexpected version: ${v}`);
@@ -147,9 +147,9 @@ export const doctor = Effect.fn("doctor")(function* (store: StoreShape | null, e
   for (const [app, { checkout }] of Object.entries(config.apps)) yield* check(`checkout:${app}`, `Clone ${app} to ${checkout}, or fix apps.${app}.checkout`, Effect.map(ok("git", ["-C", checkout, "rev-parse", "--verify", "HEAD^{commit}"], "git rev-parse"), (head) => `${checkout} at ${head.slice(0, 12)}`));
   for (const w of config.watchers) {
     const checkout = config.apps[w.app]!.checkout;
-    yield* check(`deployed:${w.app}/${w.environment}`, `Fetch the deployed commit into ${checkout}: git -C ${checkout} fetch`, Effect.gen(function* () {
+    yield* check(`deployed:${w.app}/${w.environment}`, `If the revision is unknown, use a commit-SHA image tag or set overwatch.dev/revision on each selected pod template. If it is missing locally, run git -C ${checkout} fetch.`, Effect.gen(function* () {
       const revision = store ? (yield* store.get<{ revision: string }>("SELECT revision FROM deploys WHERE app = ? AND environment = ? ORDER BY seq DESC LIMIT 1", w.app, w.environment))?.revision : undefined;
-      if (!revision) return w.sources.some((s) => s.kind === "kubernetes" && s.readings.includes("workloads")) ? yield* failed("no deploy has been observed yet; run the service for one interval") : "no source reports the running revision";
+      if (!revision) return w.sources.some((s) => s.kind === "kubernetes" && s.readings.includes("workloads")) ? yield* failed("no common deployed revision has been observed yet; check the selector and run the service for one interval") : "no source reports the running revision";
       yield* ok("git", ["-C", checkout, "cat-file", "-e", `${revision}^{commit}`], `the deployed commit ${revision.slice(0, 12)} is not in ${checkout}`);
       return `the deployed commit ${revision.slice(0, 12)} is in the checkout`; }));
   }

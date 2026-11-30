@@ -3,7 +3,7 @@ import { scratch } from "./scratch.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { Effect, Exit } from "effect";
+import { Deferred, Effect, Exit, Fiber } from "effect";
 import { AppConfig, parseConfig } from "../src/config.ts";
 import { Store, type Clean } from "../src/store.ts";
 import { clock } from "../src/clock.ts";
@@ -59,6 +59,50 @@ interface Rig {
 /** A failure's message, for matching. */
 const refused = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(Effect.exit(effect), (exit) => (Exit.isFailure(exit) ? String((exit.cause.reasons[0] as { error?: { message?: string } }).error?.message) : "succeeded"));
+
+/** Start a write, let another write commit at admission, then release the first one. */
+const interleave = <A, E, R, B, F, S>(first: Effect.Effect<A, E, R>, second: Effect.Effect<B, F, S>) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const arrived = yield* Deferred.make<void>(), proceed = yield* Deferred.make<void>();
+    yield* store.setGuard(Effect.andThen(Deferred.succeed(arrived, undefined), Deferred.await(proceed)));
+    const pending = yield* first.pipe(Effect.exit, Effect.forkScoped);
+    yield* Deferred.await(arrived);
+    yield* store.setGuard(Effect.void);
+    yield* second;
+    yield* Deferred.succeed(proceed, undefined);
+    return yield* Fiber.join(pending);
+  }).pipe(Effect.scoped);
+
+test("two tabs using the same decision basis cannot both apply an action", { timeout: 2000 }, () =>
+  inRig((r) => Effect.gen(function* () {
+    const result = yield* interleave(act("inc_1", { action: "done" }, 0), act("inc_1", { action: "never" }, 0));
+    assert.ok(Exit.isFailure(result));
+    assert.match(String(result.cause.reasons[0]), /decided again/);
+    assert.equal(yield* r.way, "never");
+  })));
+
+test("an older in-flight seen request cannot move the shared position backwards", { timeout: 2000 }, () =>
+  inRig((r) => Effect.gen(function* () {
+    yield* r.occur;
+    const store = yield* Store;
+    const through = yield* store.seq;
+    const result = yield* interleave(act("inc_1", { action: "seen", throughSeq: 1 }, null), act("inc_1", { action: "seen", throughSeq: through }, null));
+    assert.ok(Exit.isSuccess(result));
+    assert.deepEqual(result.value, { seq: null });
+    assert.equal((yield* detail("inc_1")).incident.seenSeq, through);
+    assert.equal((yield* store.all("SELECT seq FROM events WHERE kind = 'seen'")).length, 1);
+  })));
+
+test("an expired Later deadline cannot undo a newer owner decision", { timeout: 2000 }, () =>
+  inRig((r) => Effect.gen(function* () {
+    const { seq } = yield* act("inc_1", { action: "later", untilMs: clock.now() + 1000 }, 0);
+    r.move(1000, 1000);
+    const result = yield* interleave(deadlines, act("inc_1", { action: "done" }, seq));
+    assert.ok(Exit.isSuccess(result));
+    assert.equal(yield* r.way, "done");
+    assert.equal(yield* r.back, null);
+  })));
 
 test("Done's grace is one interval on the service's own admission; a wall clock set back cannot extend it", () =>
   inRig((r) =>

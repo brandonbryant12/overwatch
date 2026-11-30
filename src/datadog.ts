@@ -37,9 +37,8 @@ const request = Effect.fnUntraced(function* (source: Source, path: string, body?
   const req = (body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJsonUnsafe(body))).pipe(
     HttpClientRequest.setHeaders({ "DD-API-KEY": Redacted.value(apiKey), "DD-APPLICATION-KEY": Redacted.value(appKey), "content-type": "application/json" }),
     HttpClientRequest.acceptJson);
-  const once = Effect.gen(function* () {
-    const response = yield* client.execute(req).pipe(
-      Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(new Error("The operation was aborted due to timeout")) }),
+  const once = Effect.scoped(Effect.gen(function* () {
+    const response = yield* client.pipe(HttpClient.withScope).execute(req).pipe(
       Effect.mapError((error) => new HttpFailure({ status: 0, message: `Datadog unreachable: ${error.message}` })));
     if (response.status === 429) {
       const wait = num(response.headers["retry-after"]) ?? Infinity;
@@ -50,7 +49,8 @@ const request = Effect.fnUntraced(function* (source: Source, path: string, body?
     }
     // A body that is not JSON is not a reply at all: the read fails, as a malformed answer did before.
     return yield* HttpClientResponse.schemaBodyJson(Schema.Unknown)(response).pipe(
-      Effect.mapError(() => new HttpFailure({ status: 0, message: "Datadog answered something that is not JSON" }))); });
+      Effect.mapError(() => new HttpFailure({ status: 0, message: "Datadog answered something that is not JSON" }))); })).pipe(
+    Effect.timeoutOrElse({ duration: "60 seconds", orElse: () => Effect.fail(new HttpFailure({ status: 0, message: "Datadog unreachable: response timed out" })) }));
   return yield* once.pipe(Effect.retry(rateLimited)); });
 
 export interface DatadogLog { readonly id: string | null; readonly at: ProviderTime | null; readonly message: string; readonly status: string }
@@ -66,6 +66,7 @@ const decodeLogPage = decode(LogPage);
  */
 export const searchLogs = <E = never, R = never>(source: Source, from: number, to: number, each: (log: DatadogLog) => Effect.Effect<void, E, R>) => Effect.gen(function* () {
     let cursor: string | null = null;
+    const seenCursors = new Set<string>();
     for (let page = 0; page < 10_000; page++) {
       const body: object = {
         filter: { query: source.query, from: new Date(from).toISOString(), to: new Date(to).toISOString() },
@@ -80,6 +81,8 @@ export const searchLogs = <E = never, R = never>(source: Source, from: number, t
       }
       const after: string | undefined = meta.page?.after;
       if (!after) return true;
+      if (seenCursors.has(after)) return false;
+      seenCursors.add(after);
       cursor = after;
     }
     return false; });
@@ -133,6 +136,7 @@ const decodeSpanPage = decode(SpanPage);
 /** Every span in [from, to], page by page, through Datadog's v2 Spans Search API. */
 export const searchSpans = <E = never, R = never>(source: Source, from: number, to: number, each: (span: DatadogSpan) => Effect.Effect<void, E, R>) => Effect.gen(function* () {
   let cursor: string | null = null;
+  const seenCursors = new Set<string>();
   for (let page = 0; page < 10_000; page++) {
     const body = { data: { type: "search_request", attributes: { filter: { query: source.spans?.query ?? source.query, from: new Date(from).toISOString(), to: new Date(to).toISOString() }, page: { limit: 1000, ...(cursor ? { cursor } : {}) }, sort: "timestamp" } } };
     const reply: typeof SpanPage.Type = decodeSpanPage(yield* request(source, "/api/v2/spans/events/search", body)) ?? {};
@@ -145,6 +149,8 @@ export const searchSpans = <E = never, R = never>(source: Source, from: number, 
     }
     const after: string | undefined = meta.page?.after;
     if (!after) return true;
+    if (seenCursors.has(after)) return false;
+    seenCursors.add(after);
     cursor = after;
   }
   return false; });

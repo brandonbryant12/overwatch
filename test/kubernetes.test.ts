@@ -38,7 +38,7 @@ if (verb === "get" && args[1] === "pods") {
   if (w.unauthorized) { console.error("error: You must be logged in to the server (Unauthorized)"); process.exit(1); }
   fs.writeFileSync(counter, String(listed + 1));
   console.log(JSON.stringify({ items: listing(listed) }));
-} else if (verb === "get") console.log(JSON.stringify({ items: [] }));
+} else if (verb === "get") console.log(JSON.stringify({ items: w[args[1]] ?? [] }));
 else if (verb === "top") {
   if (w.memory === null) { console.error("Forbidden: cannot list resource pods.metrics.k8s.io"); process.exit(1); }
   console.log(listing(listed - 1).slice(0, w.topPods ?? 99).map((p) => p.metadata.name + " api 1m " + w.memory + "Mi").join("\\n"));
@@ -67,7 +67,7 @@ const pod = (name: string, uid: string, c: Container, ready = true) => ({
     containerStatuses: [{ name: "api", restartCount: c.restarts ?? (c.previous ? 1 : 0), containerID: c.current, lastState: c.previous ? { terminated: { containerID: c.previous } } : {} }],
   },
 });
-type World = { listings: unknown[][]; logs: Record<string, Array<[string, string]>>; memory?: number | null; failLogs?: number[]; unauthorized?: boolean; topPods?: number };
+type World = { listings: unknown[][]; logs: Record<string, Array<[string, string]>>; events?: unknown[]; deployments?: unknown[]; memory?: number | null; failLogs?: number[]; unauthorized?: boolean; topPods?: number };
 const set = (w: World) => {
   writeFileSync(world, JSON.stringify({ memory: 10, ...w }));
   writeFileSync(join(bin, "listed"), "0");
@@ -134,6 +134,67 @@ function rig(readings: string[] = ["logs"], namespaces = ["shop"]) {
   };
 }
 const logCalls = () => readFileSync(calls, "utf8").split("\n").filter((l) => l.includes('"logs"')).map((l) => JSON.parse(l) as string[]);
+
+test("Kubernetes Events use selected object identities and do not put historical series in the current hour", async () => {
+  const r = rig(["events", "workloads"]);
+  const selected = pod("shop-a", "uid-a", { current: "c-1" });
+  const owner = { kind: "ReplicaSet", name: "shop-rs", uid: "rs-a" };
+  const deployment = { metadata: { name: "shop", uid: "deploy-a" }, spec: { template: {} } };
+  const event = (uid: string, label: string, ref: object, legacy = false, count = 1) => ({
+    metadata: { uid }, type: "Warning", reason: "Mount", eventTime: at(r.now - 2 * HOUR),
+    series: { count, lastObservedTime: at(r.now - 1000) },
+    ...(legacy ? { message: label, involvedObject: ref } : { note: label, regarding: ref }),
+  });
+  set({ listings: [[{ ...selected, metadata: { ...selected.metadata, ownerReferences: [owner] } }]], logs: {}, deployments: [deployment], events: [
+    event("own", "selected pod", { kind: "Pod", name: "shop-a", uid: "uid-a", namespace: "shop" }, true, 9),
+    event("owner", "selected controller", owner),
+    event("deployment", "selected deployment", { kind: "Deployment", name: "shop", uid: "deploy-a" }),
+    event("foreign", "foreign pod with reused name", { kind: "Pod", name: "shop-a", uid: "old-uid", namespace: "shop" }),
+    event("other-ns", "foreign namespace", { kind: "Pod", name: "shop-a", namespace: "elsewhere" }),
+  ] });
+  try {
+    await r.pass();
+    assert.equal(await r.count(), 11);
+    const hours = await r.all<{ hour: number; count: number }>("SELECT hour, count FROM hourly");
+    assert.deepEqual(hours.map((h) => [h.hour, h.count]), Array.from({ length: 3 }, () => [r.now / HOUR - 1, 1]));
+    await r.restart();
+    r.advance(60_000);
+    await r.pass();
+    assert.equal(await r.count(), 11);
+  } finally {
+    await r.close();
+  }
+});
+
+test("workload health remains measured across mutable image tags and mixed revisions", async () => {
+  const r = rig(["workloads"]);
+  const dep = (image: string) => ({ spec: { template: { spec: { containers: [{ image }] } } } });
+  set({ listings: [[pod("shop-a", "uid-a", { current: "c-1" })]], logs: {}, deployments: [dep("shop:latest"), dep("worker:deadbeef")] });
+  try {
+    await r.pass();
+    assert.equal(await r.health(), "quiet");
+    assert.equal((await r.all("SELECT revision FROM deploys")).length, 0);
+  } finally {
+    await r.close();
+  }
+});
+
+test("an unknown workload revision cannot move the rollout's last known time", async () => {
+  const r = rig(["workloads"]);
+  const first = r.now;
+  const selected = pod("shop-a", "uid-a", { current: "c-1" });
+  try {
+    for (const image of ["shop:aabbccdd", "shop:latest", "shop:deadbeef"]) {
+      set({ listings: [[selected]], logs: {}, deployments: [{ spec: { template: { spec: { containers: [{ image }] } } } }] });
+      await r.pass();
+      r.advance(60_000);
+    }
+    const rollout = await r.get<{ after_ms: number; by_ms: number }>("SELECT after_ms, by_ms FROM rollouts ORDER BY seq DESC LIMIT 1");
+    assert.deepEqual([rollout?.after_ms, rollout?.by_ms], [first, first + 120_000]);
+  } finally {
+    await r.close();
+  }
+});
 
 test("a container restarted during its log read is discarded as a gap, then counted once from the next read", async () => {
   const r = rig();

@@ -438,6 +438,23 @@ test("wire schemas, derived lens, and handoff integrate env policy, DB origin, a
   assert.match(handoff.text, /ow_db/);
 });
 
+test("What's new retains deployments that the fleet's commit cards do not represent", () => {
+  const now = 1_700_100_000_000;
+  const snap: m.WhatsNewSnapshot = {
+    seq: 20, atMs: now, incidents: [],
+    environments: [{ app: "shop", environment: "prod" }, { app: "worker", environment: "prod" }],
+    deploys: [
+      { app: "shop", environment: "prod", revision: "aabbccdd", seq: 18 },
+      { app: "worker", environment: "prod", revision: "bbccddee", seq: 19, atMs: now - 1000 },
+      { app: "worker", environment: "prod", revision: "11223344", seq: 6, atMs: now - 25 * 3_600_000 },
+    ],
+    outlook: { commits: [{ app: "shop", sha: "aabbccdd", subject: "Tune checkout", committedAt: now - 1000, deployedEnvs: ["prod"] }] },
+  };
+  const changes = m.whatsNew(snap, { seq: 17, atMs: now - 2000 }, now).groups.find((g) => g.kind === "change");
+  assert.deepEqual(changes?.items.map((i) => i.id), ["deploy:worker:prod:19", "commit:shop:aabbccdd"]);
+  assert.deepEqual(m.whatsNew(snap, null, now).groups[0]?.items, changes?.items);
+});
+
 test("readyForKeypress deduplicates visible What's new incidents when expanded and surfaces all needsYou when caught up", () => {
   const now = 1_700_100_000_000;
   const hour = 3_600_000;
