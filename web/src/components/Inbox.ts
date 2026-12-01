@@ -4,6 +4,7 @@
  */
 import { Effect, Schema, Stream } from "effect";
 import { Snapshot } from "../domain/Overwatch.ts";
+import { hrefOf } from "../route.ts";
 import * as m from "../model.ts";
 import { Command, CompletedMount, defineView, Dom, el, emit, type H, Mount, type Step, TaggedEnum } from "../ui.ts";
 import { headlineOf, pullStanding, sinceLine } from "../story.ts";
@@ -89,11 +90,15 @@ const EMPTY: Record<m.Group, string> = {
 export const view = defineView<Model, Message, Props>((_model, { snapshot, shown, collapsed, focus }, h) => {
   const pending = snapshot !== null && shown !== null ? m.pendingLabel(m.staged(shown, snapshot.inbox)) : null;
 
-  const row = (id: string) => {
-    const i = snapshot?.incidents.find((x) => x.id === id);
+  const row = (id: string, group: m.Group) => {
+    const lead = snapshot?.incidents.find((x) => x.id === id);
+    const workspace = snapshot?.workGroups?.find((g) => g.lead === id);
+    const title = workspace && snapshot?.sharedCauses?.find((c) => workspace.causes.includes(c.id))?.title;
+    const i = workspace && lead?.group !== group
+      ? snapshot?.incidents.find((x) => workspace.members.includes(x.id) && x.group === group) ?? lead : lead;
     if (snapshot === null || i === undefined) return null;
     const unseen = i.lastSeq > (i.seenSeq ?? 0) && i.group !== "quiet";
-    const group = (i.group ?? "") as m.Group;
+
     const left = !(snapshot.inbox.groups[group] ?? []).includes(id);
     // One line of why it is where it is: a raise, a return, work under way, then how far its fix has got, then the release it began after.
     // Tied to other problems by a shared cause: said after the release it began after, or on its own.
@@ -102,7 +107,7 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
     const cause = others > 0 ? (began !== null ? `${began} · one of ${others + 1}` : `Shares a cause with ${others} other${others === 1 ? "" : "s"}`) : began;
     const why = i.raised === true ? el(h, "div", { class: ["why", "back"] }, i.raisedWhy ?? "You raised it")
       : i.returned != null && i.way == null ? el(h, "div", { class: ["why", "back"] }, i.returned.reason)
-      : i.group === "working" ? el(h, "div", { class: ["why", "working"] }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), "An agent is on it")
+      : group === "working" ? el(h, "div", { class: ["why", "working"] }, el(h, "span", { class: "orbit", attrs: { "aria-hidden": "true" } }), "An agent is on it")
       : i.pull != null ? el(h, "div", { class: ["why", i.pull.outcome === "held" && "good"] }, pullStanding(i.pull))
       : cause !== null ? el(h, "div", { class: "why" }, cause)
       : null;
@@ -111,7 +116,7 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
       "div",
       {
         class: ["row", `sev-${i.severity}`, focus === id && "focused", unseen && "unseen", left && "left"],
-        attrs: { "data-item-id": id, role: "option", "aria-selected": String(focus === id), title: i.title },
+        attrs: { "data-item-id": id, role: "option", "aria-selected": String(focus === id), title: title || i.title },
         on: [h.Key(id), h.OnClick(Message.ClickedRow({ id }))],
       },
       el(h, "span", { class: "sev-dot", attrs: { "aria-label": i.severity === "error" ? "error" : i.severity === "warn" ? "warning" : i.severity } }),
@@ -119,7 +124,7 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
         h,
         "div",
         { class: "row-body" },
-        el(h, "div", { class: "title" }, headlineOf(i)),
+        el(h, "div", { class: "title" }, title || headlineOf(i), workspace ? ` · ${workspace.members.length} issues` : ""),
         el(
           h,
           "div",
@@ -131,7 +136,7 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
         why,
       ),
       // Quiet and New rows can be raised in place: worth a look, so into Needs you.
-      (group === "quiet" || group === "new") && i.raised !== true &&
+      !workspace && (group === "quiet" || group === "new") && i.raised !== true &&
         el(h, "button", { class: "row-raise", attrs: { type: "button", "data-raise": id, title: "Raise to Needs you (e)" }, on: [h.OnClick(Message.ClickedRaise({ id }))] }, "Raise"),
     );
   };
@@ -159,7 +164,7 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
         h_,
         "div",
         { class: "group-rows", attrs: { "data-open": open ? "" : undefined, "data-closed": open ? undefined : "", id: panel }, on: [h_.Hidden(!open)] },
-        ...(rows.length ? rows.map(row) : [el(h_, "div", { class: "group-empty" }, EMPTY[g])]),
+        ...(rows.length ? rows.map((id) => row(id, g)) : [el(h_, "div", { class: "group-empty" }, EMPTY[g])]),
       ),
     );
   };
@@ -203,6 +208,15 @@ export const view = defineView<Model, Message, Props>((_model, { snapshot, shown
         ...(pending === null ? [] : [`${pending.text} `, el(h, "kbd", {}, "r")]),
       ),
     ),
+    snapshot && el(h, "details", { class: "review-list", attrs: { open: "", "data-review-list": "" } },
+      el(h, "summary", {}, "Investigations to review ", el(h, "span", { class: "group-count" }, String(snapshot.pendingReviews?.length ?? 0))),
+      ...(snapshot.pendingReviews?.length ? snapshot.pendingReviews.map((job) => {
+        const issue = snapshot.incidents.find((i) => i.id === job.subject);
+        return el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id: job.subject, investigation: job.jobId }), "data-review-job": job.jobId }, on: [h.Key(job.jobId)] },
+          el(h, "b", {}, issue ? headlineOf(issue) : job.subject),
+          el(h, "span", { class: "meta" }, [issue?.environment, job.grouped ? `${job.grouped} grouped issues` : null, job.atMs ? m.ago(job.atMs, snapshot.atMs) : null,
+            job.verdict === "not_real" ? "Not real" : job.verdict === "real" ? "Real" : "Uncertain"].filter(Boolean).join(" · ")));
+      }) : [el(h, "p", { class: "group-empty" }, "You’re caught up.")])),
     el(h, "div", { class: "groups", attrs: { "data-groups": "" } }, ...groups()),
   );
 });

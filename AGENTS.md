@@ -170,7 +170,7 @@ interfaces document is the public contract, and `accept/m1/` is the acceptance s
   agents as data to weigh, with the corrections above it as the owner's guidance. An agent's lesson is kept only from
   readings that agreed with the adjudicated verdict. A case is read from stored investigations, never copied.
 - **A cause groups, and decides nothing.** `src/causes.ts`: Overwatch makes a cause only from facts that stand on
-  their own; agents and sessions name others. A cause never changes a problem's group, verdict or disposition.
+  their own; agents and sessions name others. Connected causes share a lead issue for context and investigation. Each member keeps its own verdict and disposition history.
 - **Before and after is Datadog's arithmetic.** `src/latency.ts` asks Spans Aggregate for the hour before a rollout
   and the half hour after; `worsened()` is the one rule for "clearly worse". A partial answer is not an answer.
 - **The benchmark grades; the trial gates.** `src/bench.ts` holds the cases and `grade()`, pure code. Every case

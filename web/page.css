@@ -116,6 +116,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .pending[hidden] { display: none; }
 .pending.moves { border-color: var(--border-strong); background: transparent; color: var(--ink-secondary); }
 .pending kbd { height: 1.3em; }
+.review-list { margin: 10px 12px 4px 0; }
+.review-list summary { cursor: pointer; font-weight: 600; }
+.review-list a { display: block; padding: 6px 8px; border-left: 2px solid var(--state-active); margin: 6px 0; color: var(--ink-primary); overflow-wrap: anywhere; }
+.review-list .meta { display: block; color: var(--ink-muted); }
 .groups { margin-top: 6px; }
 .group-head {
   width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 20px; border: 0; background: transparent;

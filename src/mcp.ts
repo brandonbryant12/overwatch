@@ -26,7 +26,7 @@ import { OpenCodeClient } from "./opencode.ts";
 import { commits, comparisons, forecasts } from "./outlook.ts";
 import { errorText } from "./redact.ts";
 import { related } from "./causes.ts";
-import { notesOf } from "./notes.ts";
+import { contextNotes } from "./notes.ts";
 import { pullsOf, startOf } from "./releases.ts";
 import { snapshot } from "./snapshot.ts";
 import { Store } from "./store.ts";
@@ -65,7 +65,7 @@ const owner = Effect.gen(function* () {
 /** An item in full, as the page and the owner tools see it: its fix attempts, staging comparison, and visual lenses. */
 export const itemOf = Effect.fnUntraced(function* (id: string) {
   const d = yield* detail(id), l = yield* lensesFor(id);
-  return { ...d, started: yield* startOf(id), pulls: yield* pullsOf(id), related: yield* related(id), notes: (yield* notesOf(d.incident.app, id, 60)).filter((n) => n.incident === id), fixable: Boolean((yield* AppConfig).apps[d.incident.app]?.fixes), fixes: yield* (yield* Fixes).forItem(id), comparison: (yield* comparisons).find((c) => c.incident === id) ?? null, ...(l.lens ? { lens: l.lens, lenses: l.lenses } : {}) };
+  return { ...d, started: yield* startOf(id), pulls: yield* pullsOf(id), related: yield* related(id), notes: yield* contextNotes(id), fixable: Boolean((yield* AppConfig).apps[d.incident.app]?.fixes), fixes: yield* (yield* Fixes).forItem(id), comparison: (yield* comparisons).find((c) => c.incident === id) ?? null, ...(l.lens ? { lens: l.lens, lenses: l.lenses } : {}) };
 });
 
 const handlers = toolkit.toLayer(Effect.gen(function* () {

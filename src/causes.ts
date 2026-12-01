@@ -8,7 +8,7 @@
  *   more than one environment of an app). An agent, an OpenCode session or the owner can make one for what code
  *   cannot see: a shared root cause or a design issue, with a title and a summary in their words.
  *
- * A cause never changes a problem's group, verdict or disposition: it is a way to read them together.
+ * Connected causes share an investigation workspace. Members retain their own observations and dispositions.
  */
 import { Effect, Predicate } from "effect";
 import { createHash, randomBytes } from "node:crypto";

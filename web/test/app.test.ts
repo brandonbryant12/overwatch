@@ -95,6 +95,15 @@ test("done removes the row at once, moves focus to the next and u restores it in
   );
 });
 
+test("undo and raise on a member restore its lead row immediately", () => {
+  const a = incident("inc_a", "lead"), b = incident("inc_b", "member");
+  const initial = init({ initialTheme: null, initialCollapsed: { needsYou: false, new: false, working: true, quiet: true }, now: at(0) }).model;
+  const before = update(initial, AppMessage.ReceivedSnapshot({ snapshot: snapshot(5, [], [a, b]), at: at(10) })).model;
+  const decided = { ...snapshot(6, [a.id], [a, b]), workGroups: [{ lead: a.id, members: [a.id, b.id], causes: ["cause"] }], action: { seq: 6 } };
+  for (const message of [AppMessage.SucceededUndo({ id: b.id, decided, at: at(20) }), AppMessage.SucceededRaise({ id: b.id, on: true, decided, at: at(20) })])
+    assert.deepEqual(update(before, message).model.shown?.needsYou, [a.id]);
+});
+
 test("the page's own clock ages the connection: live, stale after 15 s, down after 30 s", () => {
   const connection = (s: AppModel) => freshness(s.last, s.now);
   story(

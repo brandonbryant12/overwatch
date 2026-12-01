@@ -196,6 +196,18 @@ try {
   assert.ok(readers.every((p) => p.includes(guidance)));
   assert.equal(done2.result?.verdict, "real");
   console.log("investigation 2", JSON.stringify({ state: done2.state, verdict: done2.result.verdict, guidedReaderSlots: slots.size }));
+  const activeRoots = async () => {
+    const reply = await fetch(`http://127.0.0.1:${ocPort}/api/session?parentID=null&archived=false`, {
+      headers: { Authorization: `Basic ${Buffer.from("opencode:" + ocPassword).toString("base64")}` },
+    });
+    assert.equal(reply.status, 200);
+    return (await reply.json() as { data: Array<{ id: string }> }).data.map((s) => s.id);
+  };
+  assert.deepEqual(await activeRoots(), []);
+  const handoff = await api("open", { subject: incident.id }, await keyFor(incident.id));
+  assert.ok(handoff.sessionId, "the owner handoff was created");
+  assert.deepEqual(await activeRoots(), [handoff.sessionId]);
+  console.log("OpenCode active root sessions: only the explicit handoff");
   const doctor = await cli("doctor");
   console.log("doctor exit", doctor.code);
   for (const c of (JSON.parse(doctor.out || "{}").checks ?? []) as Array<{ id: string; ok: boolean; detail: string }>) console.log(`  ${c.ok ? "ok  " : "FAIL"} ${c.id}: ${c.detail}`);

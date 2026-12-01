@@ -36,6 +36,7 @@ export { Refusal };
 export interface Code { readonly expected: string | null; readonly read: string | null; readonly deployed: boolean }
 export type Origin = "telemetry" | "code" | "history" | "generated";
 export interface RunContext {
+  readonly groupedTelemetry?: boolean;
   readonly telemetry: Readonly<Record<string, ReadonlyArray<{ at: number; text: string; origin?: Origin }>>>;
   readonly repo: string | null;
   readonly deadline: number;
@@ -93,7 +94,7 @@ export const TOOLS = [
   { name: "ow_datadog", description: "Ask Datadog about this environment, read-only, over the last `minutes` (default 60) ending at `until` (ms) or now. kind metric: any metric query; logs or spans: the newest matching a search; latency: count, median and p95 per endpoint for a span search. To compare before and after a release, ask twice with different `until`.", parameters: DatadogInput },
   { name: "ow_kube", description: "Read this environment's cluster: pods, deployments, replicasets, statefulsets, events or usage as a table, or logs (pod, container, minutes?, previous?).", parameters: KubeInput },
   { name: "ow_cases", description: "What is known from before: past investigations of this app (verdict, cause, what was ruled out, what became of the fix) and kept notes, optionally only those containing text.", parameters: CasesInput },
-  { name: "ow_related", description: "Other problems near this one (same release, same commit, same words in another environment, same half hour), and the app's other open problems, to judge whether several share one cause.", parameters: RelatedInput },
+  { name: "ow_related", description: "Other problems near this one (same release, same commit, same words in another environment, same half hour), and the app's other open problems. During an investigation pass a candidate id to read its stored observations and cite them, to judge whether several share one cause.", parameters: RelatedInput },
   { name: "ow_challenge", description: "File the challenge: upheld, disproved or unsure, with a reason and evidence handles you were given.", parameters: ChallengeInput },
   {
     name: "ow_proposal",
@@ -173,6 +174,7 @@ export class Tools extends Context.Service<Tools, ToolsShape>()("overwatch/Tools
         cfg._tag === "Some" ? Effect.provideService(work, AppConfig, cfg.value) : Effect.fail(refusal("this tool needs Overwatch's configuration"));
       const contexts = new Map<string, RunContext>();
       const authored = new Map<string, string[]>();
+      const primaryHandles = new WeakMap<RunContext, Set<string>>();
 
       /** Stores pieces with their typed origin (what the evidence is, whatever its source is called), reusing a handle for the same text. */
       const deliver = (run: RunRow, source: string, texts: ReadonlyArray<string>, origin: Origin | ReadonlyArray<Origin>) => Effect.gen(function* () {
@@ -220,6 +222,11 @@ export class Tools extends Context.Service<Tools, ToolsShape>()("overwatch/Tools
         const ordered = lines.map((l, i) => ({ ...l, i })).sort((a, b) => a.at - b.at || a.i - b.i);
         const slice = ordered.slice(offset, offset + PAGE);
         const page = yield* deliver(run, source, slice.map((l) => `${new Date(l.at).toISOString()} ${l.text}`), slice.map((l) => l.origin ?? "telemetry"));
+        if (!context.groupedTelemetry || source.endsWith(`/${context.subject}`)) {
+          const handles = primaryHandles.get(context) ?? new Set<string>();
+          for (const piece of page.pieces) handles.add(piece.handle);
+          primaryHandles.set(context, handles);
+        }
         const nextCursor = offset + PAGE < ordered.length ? `c${offset + PAGE}_${bind}` : null;
         return { pieces: page.pieces, truncated: page.truncated, nextCursor }; });
 
@@ -319,6 +326,12 @@ export class Tools extends Context.Service<Tools, ToolsShape>()("overwatch/Tools
           const id = input.id ?? at.subject;
           const self = id ? yield* store.get<{ app: string }>("SELECT app FROM incidents WHERE id = ?", id) : undefined;
           if (!id || !self || (!at.owner && self.app !== at.app)) return yield* refusal("id names a problem (this investigation's own when left out)");
+          if (!at.owner && input.id && id !== at.subject) {
+            const rows = yield* store.all<{ source: string; at_ms: number; text: string }>(
+              "SELECT source, at_ms, text FROM lines WHERE incident = ? ORDER BY at_ms DESC, rowid DESC LIMIT 8", id);
+            if (!rows.length) return yield* refusal("No stored observations for that candidate; leave it out of same_cause_as.");
+            return { source: `related:${id}`, origin: "history", texts: rows.map((l) => `${id} · ${l.source} at ${l.at_ms}: ${l.text}`) } satisfies Read;
+          }
           const near = yield* related(id), why = new Map(near.map((r) => [r.id, r.why]));
           const open = yield* store.all<{ id: string; environment: string; title: string }>("SELECT id, environment, title FROM incidents WHERE app = ? AND id <> ? AND active = 1 AND way IS NULL ORDER BY seq DESC LIMIT 40", self.app, id);
           const titles = new Map((yield* store.all<{ id: string; environment: string; title: string }>(`SELECT id, environment, title FROM incidents WHERE id IN (${near.map(() => "?").join(",") || "''"})`, ...near.map((r) => r.id))).map((r) => [r.id, r]));
@@ -385,7 +398,7 @@ export class Tools extends Context.Service<Tools, ToolsShape>()("overwatch/Tools
         const stored = (yield* store.get<{ claims: string }>("SELECT claims FROM findings WHERE id = ?", id))!;
         return { id, verdict, claims: JSON.parse(stored.claims), code: pinned }; });
 
-      const finding = Effect.fnUntraced(function* (run: RunRow, pinned: Code, args: unknown) {
+      const finding = Effect.fnUntraced(function* (run: RunRow, context: RunContext, pinned: Code, args: unknown) {
         const input = yield* decode(FindingShape, args, "ow_finding");
         const refuse = yield* refuser(run);
         if (input.claims.length === 0) return yield* refuse("claims must list at least one claim");
@@ -400,7 +413,14 @@ export class Tools extends Context.Service<Tools, ToolsShape>()("overwatch/Tools
           claims.push({ statement: clean(claim.value.statement, 2000), pieces: yield* cite(run, claim.value.evidence) });
         }
         const { verdict, claims: _, ...body } = input;
-        return yield* file(run, pinned, verdict, claims, body); });
+        const correlated = [...new Set(input.same_cause_as ?? [])];
+        for (const id of correlated) {
+          const supports = claims.filter((c) => c.pieces.some((p) => p.source === `related:${id}`));
+          const handles = supports.flatMap((c) => c.pieces.filter((p) => primaryHandles.get(context)?.has(p.handle)).map((p) => p.handle));
+          if (!(yield* store.get("SELECT 1 FROM origins WHERE origin = 'telemetry' AND handle IN (SELECT value FROM json_each(?))", JSON.stringify(handles))))
+            return yield* refuse(`For ${id}, cite its ow_related({id}) observation and your own telemetry together in the claim explaining the shared cause, or omit that ID.`);
+        }
+        return yield* file(run, pinned, verdict, claims, { ...body, correlated }); });
 
       /** A challenger's one filing: an outcome, a reason and its own evidence, stored as a finding of its run. */
       const challenge = Effect.fnUntraced(function* (run: RunRow, pinned: Code, args: unknown) {
@@ -522,7 +542,7 @@ export class Tools extends Context.Service<Tools, ToolsShape>()("overwatch/Tools
           case "ow_related":
             return yield* runExplore(run, context, pinned, name, args);
           case "ow_finding":
-            return yield* finding(run, pinned, args);
+            return yield* finding(run, context, pinned, args);
           case "ow_challenge":
             return yield* challenge(run, pinned, args);
           case "ow_proposal":

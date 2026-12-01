@@ -41,7 +41,8 @@ export class Overwatch extends Context.Service<Overwatch, {
   readonly act: (id: string, body: ActionBody) => Effect.Effect<Decided, RequestFailed>;
   readonly ask: (body: { subject: string; text: string; mode: "new" | "auto" }, key: string) => Effect.Effect<Asked, RequestFailed>;
   readonly open: (subject: string, key: string) => Effect.Effect<string, RequestFailed>;
-  readonly investigate: (id: string, key: string) => Effect.Effect<void, RequestFailed>;
+  readonly markReviewed: (jobId: string, key: string) => Effect.Effect<void, RequestFailed>;
+  readonly investigate: (id: string, key: string, scope?: "member") => Effect.Effect<void, RequestFailed>;
   readonly fix: (id: string, jobId: string, key: string) => Effect.Effect<void, RequestFailed>;
   readonly publish: (fixId: string, basisSeq: number | null, key: string) => Effect.Effect<Published, RequestFailed>;
   readonly correct: (id: string, jobId: string, text: string, key: string) => Effect.Effect<void, RequestFailed>;
@@ -94,7 +95,8 @@ export class Overwatch extends Context.Service<Overwatch, {
         act: (id, body) => post(Decided, `${item(id)}/action`, body),
         ask: (body, key) => post(Asked, "ask", body, key),
         open: (subject, key) => post(Opened, "open", { subject }, key).pipe(Effect.map((r) => r.url)),
-        investigate: (id, key) => post(Schema.Unknown, `${item(id)}/investigate`, {}, key).pipe(Effect.asVoid),
+        markReviewed: (jobId, key) => post(Schema.Unknown, `jobs/${encodeURIComponent(jobId)}/review`, {}, key).pipe(Effect.asVoid),
+        investigate: (id, key, scope) => post(Schema.Unknown, `${item(id)}/investigate`, scope ? { scope } : {}, key).pipe(Effect.asVoid),
         fix: (id, jobId, key) => post(Schema.Unknown, `${item(id)}/fix`, { jobId }, key).pipe(Effect.asVoid),
         publish: (fixId, basisSeq, key) => post(Published, `fixes/${encodeURIComponent(fixId)}/publish`, { basisSeq }, key),
         correct: (id, jobId, text, key) => post(Schema.Unknown, `${item(id)}/corrections`, { jobId, text }, key).pipe(Effect.asVoid),

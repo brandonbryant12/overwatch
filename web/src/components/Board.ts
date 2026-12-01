@@ -263,7 +263,7 @@ const SharedCauses = <M>(h: H<M>, snapshot: Snapshot, app?: string) => {
           h,
           "li",
           { attrs: { "data-cause": c.id }, on: [h.Key(c.id)] },
-          el(h, "a", { attrs: { href: hrefOf({ kind: "cause", id: c.id }) } }, c.title),
+          el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id: snapshot.workGroups?.find((g) => g.causes.includes(c.id))?.lead ?? c.members[0]!, investigation: null }) } }, c.title),
           el(h, "p", { class: "muted" }, `${plural(c.members.length, "problem")}${app === undefined ? ` in ${c.app}` : ""}, ${open} still happening · ${m.CAUSE_KIND[c.kind] ?? "A shared cause"} · ${m.CAUSE_BY[c.origin] ?? ""}`),
         );
       }),

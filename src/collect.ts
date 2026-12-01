@@ -25,7 +25,6 @@ import { clean, errorText } from "./redact.ts";
 import { Full, Store, type Clean, type Writer } from "./store.ts";
 import { answered, parseJson, sample, sha, sDecode, sObj, sText, sUnknown, time, UNMEASURED, type ProviderTime, type Sample } from "./parse.ts";
 import { afterChange, afterDeploy, announce, groupNow, HOUR, hourly } from "./inbox.ts";
-import { queueInvestigation } from "./agents.ts";
 import { approvalKey } from "./trial.ts";
 import type { CollectorView } from "./snapshot.ts";
 
@@ -584,7 +583,7 @@ const make = Effect.gen(function* () {
           if (!before && firstAt.has(bucket)) yield* w.run("INSERT OR IGNORE INTO onsets (incident, at_ms) VALUES (?, ?)", id as Clean, firstAt.get(bucket)!);
           yield* afterChange(w, id, before, added, seq);
           // A problem's first admission is investigated automatically once the model has passed its trial.
-          if (!before && added > 0 && policyFor(config, source.app, source.environment).investigate && (yield* store.meta(approvalKey(config))) === "on") yield* queueInvestigation(w, id, "automatic");
+          if (!before && added > 0 && policyFor(config, source.app, source.environment).investigate && (yield* store.meta(approvalKey(config))) === "on") yield* w.run("UPDATE incidents SET auto_pending = 1 WHERE id = ?", id as Clean);
           yield* announce(w, id, group, seq);
         }
         for (const id of s.uncertain) yield* w.run("UPDATE incidents SET exact = 0 WHERE id = ?", id as Clean);

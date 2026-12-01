@@ -231,6 +231,8 @@ export const Snapshot = Schema.Struct({
     fixes: Schema.Array(Schema.Struct({ incident: Schema.String, url: Schema.String, number: Schema.Number, state: Schema.String })),
     slower: Schema.Array(Schema.Struct({ incident: Schema.String, resource: Schema.String, kind: Schema.String, beforeP95: Maybe(Schema.Number), afterP95: Maybe(Schema.Number), revision: Schema.String })),
   })),
+  pendingReviews: Maybe(Schema.Array(Schema.Struct({ jobId: Schema.String, subject: Schema.String, verdict: Schema.String, grouped: Maybe(Schema.Number), atMs: Maybe(Schema.Number) }))),
+  workGroups: Maybe(Schema.Array(Schema.Struct({ lead: Schema.String, members: Schema.Array(Schema.String), causes: Schema.Array(Schema.String) }))),
   sharedCauses: Maybe(Schema.Array(SharedCause)),
   knowledge: Maybe(Schema.Struct({ notes: Schema.Array(Note), cases: Schema.Array(Case) })),
   deploys: Schema.Array(Schema.Struct({
@@ -291,6 +293,7 @@ export const InvestigationResult = Schema.Struct({
 export type InvestigationResult = typeof InvestigationResult.Type;
 
 export const Finding = Schema.Struct({
+  subject: Maybe(Schema.String), jobId: Maybe(Schema.String),
   id: Schema.String,
   verdict: Schema.String,
   claims: Maybe(Schema.Array(Schema.Struct({ statement: Schema.String, pieces: Maybe(Schema.Array(Piece)) }))),
@@ -328,6 +331,7 @@ export type Fix = typeof Fix.Type;
 
 /** An event in an item's history; what each kind carries is read in words by the page. */
 export const HistoryEvent = Schema.Struct({
+  subject: Maybe(Schema.String),
   atMs: Schema.Number,
   kind: Schema.String,
   data: Schema.Record(Schema.String, Schema.Unknown),
@@ -400,6 +404,10 @@ export const ItemDetail = Schema.Struct({
   findings: Schema.Array(Finding),
   investigations: Schema.Array(Schema.Struct({
     jobId: Schema.String,
+    subject: Maybe(Schema.String),
+    members: Maybe(Schema.Array(Schema.String)),
+    originalTitle: Maybe(Schema.String),
+    environment: Maybe(Schema.String),
     state: Schema.String,
     result: Schema.NullOr(InvestigationResult),
   })),
