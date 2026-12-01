@@ -193,9 +193,6 @@ test("a group shares evidence, a lead and a durable review list; only handoffs a
   await send(x, "jobs/" + first.jobId + "/review", {})
   await x.stop(); await x.start()
   assert.deepEqual((await x.status()).pendingReviews.map(j => j.jobId), [second.jobId])
-  x.p.workScript = async () => "Ready"
-  const opened = await send(x, "open", { subject: x.subject })
-  assert.deepEqual([...x.p.sessions.values()].filter(s => !s.archived).map(s => s.id), [opened.sessionId])
   model(x, ["not_real"])
   const verification = await send(x, "items/" + other + "/investigate", { scope: "member" }, 202)
   assert.equal(verification.subject, other)
@@ -203,6 +200,9 @@ test("a group shares evidence, a lead and a durable review list; only handoffs a
   const individual = (await item(x, group.lead)).investigations.find(j => j.jobId === verification.jobId)
   assert.equal(individual.subject, other)
   assert.ok(!individual.members?.length)
+  x.p.workScript = async () => "Ready"
+  const opened = await send(x, "open", { subject: x.subject })
+  assert.deepEqual([...x.p.sessions.values()].filter(s => !s.archived).map(s => s.id), [opened.sessionId])
 })
 
 

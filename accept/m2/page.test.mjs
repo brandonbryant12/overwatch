@@ -137,8 +137,9 @@ test("page ages under a hanging status request and reconnects with draft and foc
   const wire = await link(t, x), b = await open(t, x, wire.url)
   await b.wait(cell("staging") + "==='quiet'", "measured staging is initially quiet")
   assert.equal(await b.evaluate(cell("qa")), "signed_out")
-  await b.key("j")
-  const subject = await b.evaluate(focused)
+  const subject = (await x.status()).incidents.find(i => i.title.includes("payments timeout")).id
+  await b.evaluate(`location.hash = ${JSON.stringify("#/members/" + subject)}`)
+  await b.wait(focused + "===" + JSON.stringify(subject) + " && document.querySelector('[data-action=done]:enabled')", "individual disposition available before disconnect")
   await b.key("p")
   await b.type("keep this draft")
   const connection = "document.querySelector('[data-connection]')"
