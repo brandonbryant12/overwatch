@@ -16,6 +16,8 @@ import { inbox, rows as incidentRows, turns } from "./inbox.ts";
 import { causes as sharedCauses } from "./causes.ts";
 import { knowledge } from "./notes.ts";
 import { releaseSummaries } from "./releases.ts";
+import { pendingReviews } from "./investigation-review.ts";
+import { subjectsOf, workGroups } from "./workgroups.ts";
 import { review } from "./review.ts";
 import { Store, sql } from "./store.ts";
 import type { ProviderTime } from "./parse.ts";
@@ -89,6 +91,7 @@ export const snapshot = Effect.fn("snapshot")(function* (collector: CollectorVie
   )).map((c) => ({ source: c.source, reading: c.reading, fromMs: c.from_ms, toMs: c.to_ms, state: c.state, missed: c.missed }));
 
   const summaries = yield* releaseSummaries;
+  const groups = yield* workGroups;
   return {
     version: 2, seq: yield* store.seq, atMs: now, live, pid: live ? process.pid : null, paused: collector?.paused ?? null,
     pausedFix: collector?.paused === "disk"
@@ -101,8 +104,13 @@ export const snapshot = Effect.fn("snapshot")(function* (collector: CollectorVie
       FROM deploys d LEFT JOIN rollouts r ON r.seq = d.seq LEFT JOIN events e ON e.seq = d.seq ORDER BY d.seq`)).map((d) => ({ ...d, release: summaries.get(d.seq) ?? null })),
     outlook: { forecasts: yield* forecasts, comparisons: yield* comparisons, commits: yield* commits },
     // Problems that belong together, and what is kept from earlier work (its notes and past investigations).
+    pendingReviews: yield* pendingReviews, workGroups: groups,
     review: yield* review,
-    sharedCauses: yield* Effect.forEach(yield* sharedCauses, (c) => Effect.map(turns("subject", `cause:${c.id}`), (asked) => ({ ...c, turns: asked }))), knowledge: yield* knowledge,
+    sharedCauses: yield* Effect.forEach(yield* sharedCauses, (c) => Effect.gen(function* () {
+      const group = groups.find((g) => g.causes.includes(c.id));
+      const asked = yield* turns("subject", group ? subjectsOf(group) : `cause:${c.id}`);
+      return { ...c, turns: asked };
+    })), knowledge: yield* knowledge,
     causes, fixes: yield* latestFixes,
     // Real work at the top; the trial's calibration work in its own namespace.
     jobs: yield* jobs(false), findings: yield* findings(false), trial: { jobs: yield* jobs(true), findings: yield* findings(true) }, }; });

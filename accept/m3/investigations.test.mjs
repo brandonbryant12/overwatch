@@ -1,7 +1,9 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import { api, item, act } from "../m2/api.mjs"
+import { browser, binary } from "../m2/chrome.mjs"
+import { filing } from "../m1/peers.mjs"
+import { api, item, act, tick } from "../m2/api.mjs"
 import { service, model, send, finished, investigate, until } from "./rig.mjs"
 
 const cases = [
@@ -136,4 +138,91 @@ test("a challenger cannot overturn with a reader's handle; its own filing may st
   assert.ok(checked)
   assert.equal(j.result.verdict, "real")
   assert.equal(j.result.challenge.outcome, "upheld")
+})
+
+
+test("a group shares evidence, a lead and a durable review list; only handoffs appear in the session panel", async t => {
+  const x = await service(t, { readings: 1 })
+  model(x, ["not_real"])
+  await tick(x, ["ERROR payments settlement delayed"])
+  const other = (await x.status()).incidents.find(i => i.title.includes("settlement")).id
+  const first = await send(x, "items/" + other + "/investigate", {}, 202)
+  await finished(x, first.jobId)
+  await send(x, "notes", { incident: other, text: "Settlement moved regions." })
+  const cause = await send(x, "causes", { incidents: [other, x.subject], title: "Payment delivery" })
+  const status = await x.status(), group = status.workGroups.find(g => g.causes.includes(cause.id))
+  assert.equal(group.lead, x.subject)
+  assert.deepEqual(Object.values(status.inbox.groups).flat().filter(id => group.members.includes(id)), [x.subject])
+  const seen = []
+  x.p.workScript = async ({ s, msg, tool }) => {
+    assert.equal(s.archived, true, "archive the worker before its first prompt")
+    seen.push(msg.text)
+    const handles = []
+    for (const id of group.members) {
+      const evidence = await tool("ow_telemetry", { source: "prod/pods/" + id })
+      handles.push(evidence.pieces[0].handle)
+    }
+    await tool("ow_finding", filing("not_real", handles, "Both symptoms recovered"))
+    return "Filed"
+  }
+  const second = await send(x, "items/" + other + "/investigate", {}, 202)
+  assert.equal(second.subject, group.lead)
+  assert.deepEqual(await investigate(x), second)
+  await finished(x, second.jobId)
+  assert.ok(seen.some(p => group.members.every(id => p.includes(id)) && p.includes("Settlement moved regions.")))
+  assert.deepEqual((await x.status()).pendingReviews.map(j => j.jobId), [second.jobId, first.jobId])
+  const lead = await item(x, group.lead)
+  assert.equal(lead.investigations.length, 2)
+  assert.ok(lead.notes.some(n => n.text === "Settlement moved regions."))
+  if (binary) {
+    const b = await browser(t, x)
+    await b.visit(x.url + "/")
+    await b.evaluate(`location.hash = ${JSON.stringify("#/problems/" + other + "/investigations/" + first.jobId)}`)
+    await b.wait(`location.hash === "#/problems/${other}/investigations/${first.jobId}" && document.querySelector('[data-action="review"]')`, "historical result on the group lead")
+    assert.match(await b.evaluate('document.querySelector(".investigation .logged").textContent'), /settlement/i)
+    assert.equal(await b.evaluate('document.querySelectorAll("[data-review-job]").length'), 2)
+    await b.evaluate(`document.querySelector('[data-action="review"]').click()`)
+    await b.wait('document.querySelectorAll("[data-review-job]").length === 1', "only this reviewed result drops out")
+    await act(x, group.lead, { action: "done" })
+    await b.evaluate(`location.hash = ${JSON.stringify("#/problems/" + group.lead)}`)
+    await b.wait(`document.querySelector('[href="#/members/${other}"]')`, "open a live member of a group with a disposed lead")
+    await b.evaluate(`document.querySelector('[href="#/members/${other}"]').click()`)
+    await b.wait(`document.querySelector('[data-focus-id="${other}"] [data-action="done"]')`, "the member has its own disposition controls")
+  }
+  await send(x, "jobs/" + first.jobId + "/review", {})
+  await send(x, "jobs/" + first.jobId + "/review", {})
+  await x.stop(); await x.start()
+  assert.deepEqual((await x.status()).pendingReviews.map(j => j.jobId), [second.jobId])
+  model(x, ["not_real"])
+  const verification = await send(x, "items/" + other + "/investigate", { scope: "member" }, 202)
+  assert.equal(verification.subject, other)
+  await finished(x, verification.jobId)
+  const individual = (await item(x, group.lead)).investigations.find(j => j.jobId === verification.jobId)
+  assert.equal(individual.subject, other)
+  assert.ok(!individual.members?.length)
+  x.p.workScript = async () => "Ready"
+  const opened = await send(x, "open", { subject: x.subject })
+  assert.deepEqual([...x.p.sessions.values()].filter(s => !s.archived).map(s => s.id), [opened.sessionId])
+})
+
+
+test("a responder whose archive failed stays silent across restart and retries the same session", async t => {
+  const x = await service(t, { readings: 1 })
+  x.world({ failArchive: true })
+  const ask = await send(x, "ask", { subject: x.subject, text: "What happened?", mode: "new" })
+  await until(x, () => x.p.requests.find(r => r.method === "PATCH"), "archive was never attempted")
+  const [session] = x.p.sessions.values()
+  assert.ok(session)
+  assert.equal(session.history.length, 0)
+  await x.stop()
+  x.world({ failArchive: false })
+  x.p.workScript = async ({ s }) => {
+    assert.equal(s.archived, true)
+    return "Recovered"
+  }
+  await x.start()
+  const done = await finished(x, ask.jobId)
+  assert.equal(done.turns[0].answer, "Recovered")
+  assert.equal(done.turns[0].sessionId, session.id)
+  assert.equal(x.p.sessions.size, 1)
 })

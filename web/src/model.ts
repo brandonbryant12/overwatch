@@ -22,6 +22,19 @@ const byGroup = (f: (group: Group) => ReadonlyArray<string>): Shown => ({ needsY
 /** The rows shown, frozen from one inbox: { group: ids }. */
 export const freeze = (inbox: InboxGroups | null | undefined): Shown => byGroup((g) => [...(inbox?.groups?.[g] ?? [])]);
 
+/** Collapse already-visible members as soon as a cause is named, keeping unrelated rows in place. */
+export function groupShown(shown: Shown, groups: ReadonlyArray<{ lead: string; members: ReadonlyArray<string> }>): Shown {
+  if (!groups.length) return shown;
+  const leads = new Map(groups.flatMap((group) => group.members.map((id) => [id, group.lead] as const)));
+  const seen = new Set<string>();
+  return byGroup((bucket) => shown[bucket].flatMap((id) => {
+    const lead = leads.get(id) ?? id;
+    if (seen.has(lead)) return [];
+    seen.add(lead);
+    return [lead];
+  }));
+}
+
 /** Where each id is in the server's inbox. */
 const placeOf = (inbox: InboxGroups | null | undefined) => {
   const at = new Map<string, { group: Group; index: number }>();

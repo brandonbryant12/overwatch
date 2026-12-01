@@ -9,6 +9,8 @@ import { clock } from "./clock.ts";
 import { AppConfig, policyFor } from "./config.ts";
 import { apiError } from "./errors.ts";
 import { remembered } from "./notes.ts";
+import { groupFor } from "./workgroups.ts";
+import { createWorkerSession } from "./worker-panel.ts";
 import { after, emptyFolder, OpenCodeClient } from "./opencode.ts";
 import { commits, type CommitSummary } from "./outlook.ts";
 import { clean, errorText } from "./redact.ts";
@@ -146,7 +148,7 @@ export const generateLens = Effect.fn("generateLens")(function* (id: string) {
   const evidenceText = ev.slice(0, 20).map((e) => `[${e.handle} | ${e.origin} | ${e.source}] ${clean(e.text, 240)}`).join("\n");
   const prompt = `Return ONLY valid JSON matching LensSpec {source:"ai",title,summary,generatedAt,verifiedHandles,blocks} for ${inc.app}/${inc.environment} problem "${inc.title}" (${inc.exact ? inc.count : `${inc.count}+`}). Allowed block kinds: causal_flow, span_waterfall, metric_compare, commit_risk, timeline, key_facts. Cite ONLY these evidence handles (never invent handles or quotes):\n${evidenceText || "(no evidence handles yet)"}`;
   const said = yield* Effect.gen(function* () {
-    yield* oc.createSession(yield* store.permit("peer", id, { lens: session }), { id: session, title: `Overwatch lens: ${clean(inc.title, 80)}`, agent: "ow-responder", model: config.opencode.model, directory: emptyDir });
+    yield* createWorkerSession(oc, store, yield* store.permit("peer", id, { lens: session }), { id: session, title: `Overwatch lens: ${clean(inc.title, 80)}`, agent: "ow-responder", model: config.opencode.model, directory: emptyDir });
     yield* oc.prompt(yield* store.permit("peer", id, { lens: msg }), session, { id: msg, text: prompt });
     const done = yield* oc.messages(session).pipe(Effect.map((h) => after(h, msg)), Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (a) => a.idle }), Effect.timeoutOption("60 seconds"));
     if (done._tag === "None" || done.value.outcome === "failed" || !done.value.said.trim()) return yield* apiError(503, "OpenCode did not return a lens in time");
@@ -185,7 +187,12 @@ export const buildHandoff = Effect.fn("buildHandoff")(function* (id: string) {
   const fixLine = fix ? `${fix.state} (${fix.id}${Predicate.isString((JSON.parse(fix.data) as { summary?: string }).summary) ? `: ${(JSON.parse(fix.data) as { summary?: string }).summary}` : ""})` : "none";
   // What is stored about its cause and what the owner said of it, so the session starts where Overwatch stands.
   const release = yield* releaseContext(id), known = (yield* remembered(inc.app, id, inc.title)).context;
+  const group = yield* groupFor(id);
+  const groupContext = group ? (yield* sql.all<{ id: string; environment: string; title: string }>(
+    "SELECT id, environment, title FROM incidents WHERE id IN (SELECT value FROM json_each(?)) ORDER BY first_seq, id", JSON.stringify(group.members)))
+    .map((m) => `Group member ${m.id} (${m.environment}): ${m.title}`) : [];
   const prompt = [
+    ...groupContext,
     `Overwatch focus: ${id} (${inc.app}/${inc.environment} — ${inc.title}).`,
     `Count: ${inc.exact ? inc.count : `${inc.count}+`}${checkout ? ` | Checkout: ${checkout}` : ""}${deploy ? ` | Deployed: ${deploy.slice(0, 12)}${previousDeploy ? ` (prev ${previousDeploy.slice(0, 12)})` : ""}` : ""}.`,
     `Investigation: ${verdictLine}. Fix: ${fixLine}. Policy: investigate=${policy.investigate}, readings=${policy.readings}, fixMode=${policy.fixMode}.`,
@@ -200,6 +207,7 @@ export const buildHandoff = Effect.fn("buildHandoff")(function* (id: string) {
     ...(checkout ? [`- **Checkout**: \`${checkout}\``] : []), ...(deploy ? [`- **Revision**: \`${deploy}\`${previousDeploy ? ` (previous \`${previousDeploy}\`)` : ""}`] : []),
     `- **Investigation**: ${verdictLine} | **Fix**: ${fixLine} | **Policy**: investigate=${policy.investigate}, readings=${policy.readings}, fixMode=${policy.fixMode}`,
     ...(handles.length ? ["", "## Evidence Handles", ...handles.map((h) => `- \`${h.handle}\` (${h.origin}, ${h.source}): ${h.text}`)] : []),
+    ...groupContext,
     ...(release.length ? ["", "## The Release It Began After", ...release] : []),
     ...(known.length ? ["", "## The Owner's Notes", ...known.map((line) => `- ${line}`)] : []),
     ...(commands.length ? ["", "## Local Commands", "```sh", ...commands, "```"] : []),

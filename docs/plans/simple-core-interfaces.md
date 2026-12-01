@@ -163,7 +163,7 @@ M3 inherits the limits, role separation, restart reconciliation and redaction ru
 
 | Entry | Request and durable response |
 |---|---|
-| POST /v2/items/:id/investigate | An empty object and a key from focus. Return 202 with `{jobId,subject}`. An explicit request works with automatic investigation off. Repeated key returns the same job across restart. An already open investigation for the same subject, evidence fence and playbook revision coalesces. A fresh request after completion takes fresh inputs. |
+| POST /v2/items/:id/investigate | An empty object investigates the current group. Use `{"scope":"member"}` to collect fix evidence for one member. Both accept a key from focus. Return 202 with `{jobId,subject}`. An explicit request works with automatic investigation off. Repeated key returns the same job across restart. An already open investigation for the same subject, evidence fence and playbook revision coalesces. A fresh request after completion takes fresh inputs. |
 | GET /v2/jobs/:id | `{id,subject,kind,state,reason,result,turns}`. States queued, running, completed or parked. Until adjudicated result is null. Investigation result below. For an ask, turns are in admission order, each `{askSeq,sessionId,state,answer}`. A completed turn has a nonempty redacted answer. A failed turn has a reason. |
 | GET /v2/items/:id | Add `investigations` (completed results and their job IDs), `turns` and `corrections` in seq order. Existing individual findings remain available. The stage shows the aggregate, evidence, minority readings and open questions. Production unsure stays in Needs you unless the owner disposed it. Only the completed adjudication drives a Later/finding return, once. |
 | POST /v2/ask and GET /v2/focus | Existing idempotent input/result. Add effective session routing below. Focus previews the choice and the page displays queued, running, answered or parked with reason and actual answer. Initial submit returns after durable enqueue. |
@@ -354,3 +354,13 @@ readings that agreed with a decided verdict, each `lesson` becomes a note of the
 the same app that at least half of them named in `same_cause_as` are grouped with it under one cause. An
 investigation's frozen inputs add `known` (`{context,lessons,cases}`).
 
+
+
+### Investigation review and grouped work
+
+The snapshot includes `workGroups` (lead incident, member incident IDs and cause IDs) and `pendingReviews`
+(job ID, original subject and verdict, newest completed result first). Every completed investigation with a result waits for
+an explicit acknowledgement. Keyed `POST /v2/jobs/:id/review` acknowledges just that result and returns its job ID.
+The inbox represents connected active causes once, under the oldest admitted issue, with incident ID breaking ties.
+The lead’s item detail includes the investigations, findings, notes and conversations of current members. Jobs retain
+their original subject. Group investigations freeze the membership and labeled evidence at admission.

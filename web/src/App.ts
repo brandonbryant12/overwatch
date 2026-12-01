@@ -70,8 +70,8 @@ const WhatsNewWindowSchema = Schema.Literals(["since", "24h"]);
 
 /** What is open over the page, what it was opened with, and the sheet's own state. */
 export const Overlay = TaggedUnion({
-  Later: { title: Schema.String, basis: Schema.NullOr(Schema.Number), sheet: WayOutSheet.Model },
-  Never: { title: Schema.String, basis: Schema.NullOr(Schema.Number), sheet: WayOutSheet.Model },
+  Later: { id: Schema.String, title: Schema.String, basis: Schema.NullOr(Schema.Number), sheet: WayOutSheet.Model },
+  Never: { id: Schema.String, title: Schema.String, basis: Schema.NullOr(Schema.Number), sheet: WayOutSheet.Model },
   Correct: { id: Schema.String, title: Schema.String, verdict: Schema.String, app: Schema.String, jobId: Schema.String, sheet: CorrectSheet.Model },
   Brief: { sheet: BriefSheet.Model },
   Handoff: { focus: Schema.String, sheet: HandoffSheet.Model },
@@ -96,6 +96,7 @@ export const AppModel = Schema.Struct({
   app: Schema.NullOr(Schema.String),
   /** The investigation open on the focused problem's page (in the address). */
   investigation: Schema.NullOr(Schema.String),
+  memberView: Schema.Boolean,
   /** The focused item in full, as last read, and the snapshot it was read against. */
   detail: Schema.NullOr(Schema.Struct({ seq: Schema.Number, item: ItemDetail })),
   overlay: Schema.NullOr(Overlay),
@@ -206,6 +207,7 @@ export const AppMessage = TaggedEnum({
   ElapsedToast: { n: Schema.Number },
   ElapsedCopyFeedback: { n: Schema.Number },
   SucceededInvestigate: {},
+  SucceededReview: {},
   SucceededRequestFix: {},
   SucceededPublish: { published: Published },
   SucceededGenerateLens: { id: Schema.String, lens: LensSpec },
@@ -324,13 +326,22 @@ const OpenInOpenCode = Command.define("OpenInOpenCode", {
     }).pipe(Effect.match({ onSuccess: () => AppMessage.CompletedOpenInOpenCode(), onFailure: failed })),
 });
 
+const MarkReviewed = Command.define("MarkReviewed", {
+  args: { id: Schema.String, jobId: Schema.String },
+  messages: [AppMessage.SucceededReview, AppMessage.FailedRequest],
+  execute: ({ id, jobId }) => Effect.gen(function* () {
+    const api = yield* Overwatch;
+    yield* api.markReviewed(jobId, (yield* api.focus(id)).requestKey);
+  }).pipe(Effect.match({ onSuccess: () => AppMessage.SucceededReview(), onFailure: failed })),
+});
+
 const Investigate = Command.define("Investigate", {
-  args: { id: Schema.String },
+  args: { id: Schema.String, scope: Schema.optional(Schema.Literal("member")) },
   messages: [AppMessage.SucceededInvestigate, AppMessage.FailedRequest],
-  execute: ({ id }) =>
+  execute: ({ id, scope }) =>
     Effect.gen(function* () {
       const api = yield* Overwatch;
-      yield* api.investigate(id, (yield* api.focus(id)).requestKey);
+      yield* api.investigate(id, (yield* api.focus(id)).requestKey, scope);
     }).pipe(Effect.match({ onSuccess: () => AppMessage.SucceededInvestigate(), onFailure: failed })),
 });
 
@@ -536,7 +547,7 @@ const apply = (model: AppModel, snapshot: Snapshot, at: Sample): AppModel => {
     ...model,
     snapshot,
     anchor: !model.anchor || snapshot.atMs >= model.anchor.atMs ? { atMs: snapshot.atMs, monoMs: at.monoMs } : model.anchor,
-    shown: model.shown ?? m.freeze(snapshot.inbox),
+    shown: model.shown ? m.groupShown(model.shown, snapshot.workGroups ?? []) : m.freeze(snapshot.inbox),
   };
 };
 
@@ -552,7 +563,7 @@ export const init = (props: AppProps, url?: { readonly hash: Option.Option<strin
     collapsed: props.initialCollapsed,
     focus: place.focus,
     app: place.app,
-    investigation: place.investigation,
+    investigation: place.investigation, memberView: place.member === true,
     detail: null,
     overlay: null,
     opened: 0,
@@ -758,6 +769,7 @@ const foldKeys = Update.foldChild({
 /** One Message, before the reads it implies (see `update`). */
 const step = (model: AppModel, message: AppMessage): Return => {
   const detail = detailOf(model);
+  const groupSurface = !model.memberView && !model.investigation && model.snapshot?.workGroups?.some((g) => g.lead === model.focus);
 
   /** A note in the corner, for a few seconds. */
   const say = (next: AppModel, text: string, kind = ""): Return => {
@@ -772,7 +784,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
   /** Puts a subject in focus: its item is read, and held for a moment it counts as seen. */
   const focusOn = (next: AppModel, subject: string | null): Return => {
     if (next.focus === subject) return go(next);
-    const focused = { ...next, focus: subject, investigation: null, app: subject === null ? next.app : null, copyFeedback: { ...next.copyFeedback, shown: false } };
+    const focused = { ...next, focus: subject, investigation: null, memberView: false, app: subject === null ? next.app : null, copyFeedback: { ...next.copyFeedback, shown: false } };
     return m.isIncident(subject) ? waitSeen(focused, subject) : go(focused);
   };
   const open = (overlay: Overlay, ...commands: ReadonlyArray<Command.Command<AppMessage, never, AppServices>>) =>
@@ -802,16 +814,16 @@ const step = (model: AppModel, message: AppMessage): Return => {
     return go({ ...model, lensLoading: true }, GenerateLens({ id }));
   };
   /** Done, Later or Never on the item in focus. */
-  const wayOut = (body: WayOutBody, basis: number | null | undefined, next: AppModel = model) => {
-    const id = next.focus;
-    if (!m.isIncident(id) || down(next)) return go(next);
+  const wayOut = (body: WayOutBody, basis: number | null | undefined, next: AppModel = model, id = next.focus) => {
+    if (!m.isIncident(id) || down(next) || (groupSurface && next === model)) return go(next);
     return go(next, Act({ id, body, ...(basis === undefined ? {} : { basis }), before: [...rowsOf(next)] }));
   };
   const sheet = (kind: "later" | "never") => {
+    if (groupSurface) return go(model);
     const i = incidentOf(model, model.focus);
     if (!i || down(model)) return go(model);
     const basis = i.decidedSeq ?? null;
-    return open(kind === "later" ? Overlay.Later({ title: i.title, basis, sheet: WayOutSheet.init }) : Overlay.Never({ title: i.title, basis, sheet: WayOutSheet.init }));
+    return open(kind === "later" ? Overlay.Later({ id: i.id, title: i.title, basis, sheet: WayOutSheet.init }) : Overlay.Never({ id: i.id, title: i.title, basis, sheet: WayOutSheet.init }));
   };
   const undo = () => {
     if (down(model)) return go(model);
@@ -821,26 +833,29 @@ const step = (model: AppModel, message: AppMessage): Return => {
     return go({ ...model, actions: model.actions.slice(0, -1) }, Undo(last));
   };
   const raise = (on?: boolean) => {
+    if (groupSurface) return go(model);
     const i = incidentOf(model, model.focus);
     if (!i || down(model)) return go(model);
     if (i.way != null) return say(model, "It is put away; put it back first (u)");
     return go(model, Raise({ id: i.id, on: on ?? !i.raised }));
   };
-  const latestDone = () => detail?.investigations.filter((x) => x.result).at(-1);
+  const latestDone = () => detail?.investigations.filter((x) => x.result && (x.subject ?? model.focus) === model.focus && (model.investigation ? x.jobId === model.investigation : !x.members?.length)).at(-1);
   const correct = () => {
     const i = incidentOf(model, model.focus);
     const job = latestDone();
     if (!i || !job?.result || down(model)) return say(model, job ? "Service not answering" : "Nothing investigated to correct yet");
-    return open(Overlay.Correct({ id: i.id, title: i.title, verdict: m.verdictView(job.result).label, app: i.app, jobId: job.jobId, sheet: CorrectSheet.init }));
+    return open(Overlay.Correct({ id: job.subject ?? i.id, title: i.title, verdict: m.verdictView(job.result).label, app: i.app, jobId: job.jobId, sheet: CorrectSheet.init }));
   };
-  const investigate = () => (m.isIncident(model.focus) && !down(model) ? go(model, Investigate({ id: model.focus })) : go(model));
+  const investigate = (scope?: "member") => (m.isIncident(model.focus) && !down(model) ? go(model, Investigate({ id: model.focus, scope })) : go(model));
   const fix = () => {
+    if (groupSurface) return go(model);
     const job = latestDone();
-    return m.isIncident(model.focus) && !down(model) && job ? go(model, RequestFix({ id: model.focus, jobId: job.jobId })) : go(model);
+    return m.isIncident(model.focus) && !down(model) && job && !job.members?.length && (job.subject ?? model.focus) === model.focus
+      ? go(model, RequestFix({ id: model.focus, jobId: job.jobId })) : go(model);
   };
   const publish = (fixId = detail?.fixes.find((f) => f.action)?.id) => {
     const id = model.focus;
-    if (!fixId || !m.isIncident(id) || down(model)) return go(model);
+    if (groupSurface || !fixId || !m.isIncident(id) || down(model)) return go(model);
     return also(
       say(model, "Opening the draft: protection, push, then the pull request, each read back…", "ok"),
       Publish({ id, fixId, basis: incidentOf(model, id)?.decidedSeq ?? null }),
@@ -860,7 +875,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
   const navigate = (hash: string) => {
     const place = stateOf(parseRoute(hash));
     const moved = focusOn({ ...model, overlay: null }, place.focus);
-    return { ...moved, model: { ...moved.model, app: place.app, investigation: place.investigation } };
+    return { ...moved, model: { ...moved.model, app: place.app, investigation: place.investigation, memberView: place.member === true } };
   };
   const home = () => go({ ...model, focus: null, app: null, investigation: null }, ScrollToTop());
 
@@ -948,6 +963,8 @@ const step = (model: AppModel, message: AppMessage): Return => {
     case "RequestedInbox": return home();
     case "RequestedItemAction":
       switch (message.action) {
+        case "review": return model.focus && model.investigation && !down(model)
+          ? go(model, MarkReviewed({ id: model.focus, jobId: model.investigation })) : go(model);
         case "done": return wayOut({ action: "done" }, incidentOf(model, model.focus)?.decidedSeq);
         case "worse": return wayOut({ action: "later", when: "worse" }, incidentOf(model, model.focus)?.decidedSeq);
         case "later": return sheet("later");
@@ -961,6 +978,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
         case "fix": return fix();
         case "raise": return raise(true);
         case "lower": return raise(false);
+        case "verifyMember": return model.memberView && detail?.fixable ? investigate("member") : go(model);
       }
       return go(model);
     case "RequestedPublish": return publish(message.fixId);
@@ -1002,7 +1020,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
     case "SucceededForget":
       return also(say(model, "Forgotten: nobody reads that note again.", "ok"), ...readAgain(model));
     case "SucceededGroup":
-      return also(navigate(routeHash({ kind: "cause", id: message.id })), ScrollToTop());
+      return model.focus && m.isIncident(model.focus) ? also(say(model, "Issues grouped.", "ok"), ScrollToTop()) : also(navigate(routeHash({ kind: "cause", id: message.id })), ScrollToTop());
     case "SucceededDissolve":
       return also(say({ ...model, focus: null, app: null, investigation: null }, "Dissolved. The problems are as they were.", "ok"), ScrollToTop());
     case "SucceededDoneAll":
@@ -1013,8 +1031,9 @@ const step = (model: AppModel, message: AppMessage): Return => {
       return also(say(model, message.mode === "new" ? "Queued: an agent answers under Talk it through." : "Added to the queued request.", "ok"), ...readAgain(model));
     case "FailedAsk": return also(say(model, message.message, "error"), ...readAgain(model));
     case "SubmittedWayOut": {
-      const basis = model.overlay?._tag === "Later" || model.overlay?._tag === "Never" ? model.overlay.basis : undefined;
-      return wayOut(message.body, basis, { ...model, overlay: null });
+      const sheet = model.overlay;
+      if (sheet?._tag !== "Later" && sheet?._tag !== "Never") return go(model);
+      return wayOut(message.body, sheet.basis, { ...model, overlay: null }, sheet.id);
     }
     case "SavedCorrection": return also(say({ ...model, overlay: null }, "Saved to the playbook.", "ok"), ...readAgain(model));
     case "CopiedBrief": return say(model, "Copied. Nothing was sent.", "ok");
@@ -1029,11 +1048,14 @@ const step = (model: AppModel, message: AppMessage): Return => {
     case "FailedReadItem": return go(model);
     case "SucceededAct": {
       const { id, before, decided, at } = message;
-      const removed = { ...model, actions: [...model.actions, { id, seq: decided.action.seq }], shown: m.without(model.shown ?? {}, id) };
+      const group = decided.workGroups?.find((g) => g.members.includes(id));
+      const keepRow = group && Object.values(decided.inbox.groups).some((ids) => ids.includes(group.lead));
+      const removed = { ...model, actions: [...model.actions, { id, seq: decided.action.seq }],
+        shown: keepRow ? model.shown : m.without(model.shown ?? {}, group?.lead ?? id) };
       const next = m.after(before, id, id);
       const applied = apply(removed, decided, at);
       const word = message.action === "done" ? "Done" : message.action === "never" ? "Never" : "Later";
-      const said = say(next && next !== id ? { ...applied, focus: next } : applied, `${word}: ${incidentOf(applied, id)?.title ?? ""} · u puts it back`);
+      const said = say(next && next !== id ? { ...applied, focus: next, memberView: false } : applied, `${word}: ${incidentOf(applied, id)?.title ?? ""} · u puts it back`);
       if (!(next && next !== id && m.isIncident(next))) return said;
       const waited = waitSeen(said.model, next);
       return also(waited, ...(said.commands ?? []));
@@ -1043,13 +1065,13 @@ const step = (model: AppModel, message: AppMessage): Return => {
         ? also(say(model, "This changed since you looked (another tab or a return). Look again, then decide.", "error"), ...readAgain(model))
         : say(model, message.message, "error");
     case "SucceededUndo": {
-      const restored = apply({ ...model, shown: m.restore(model.shown ?? {}, message.decided.inbox, message.id) }, message.decided, message.at);
+      const restored = apply({ ...model, shown: m.restore(model.shown ?? {}, message.decided.inbox, message.decided.workGroups?.find((g) => g.members.includes(message.id))?.lead ?? message.id) }, message.decided, message.at);
       const said = say({ ...restored, focus: message.id }, "Put back");
       return also(waitSeen(said.model, message.id), ...(said.commands ?? []));
     }
     case "SucceededRaise": {
       // The row moves at once: a raise is the owner's own act, like undo.
-      const moved = apply({ ...model, shown: m.restore(model.shown ?? {}, message.decided.inbox, message.id) }, message.decided, message.at);
+      const moved = apply({ ...model, shown: m.restore(model.shown ?? {}, message.decided.inbox, message.decided.workGroups?.find((g) => g.members.includes(message.id))?.lead ?? message.id) }, message.decided, message.at);
       return also(say(moved, message.on ? "Raised: it stays in Needs you until you put it away · e lowers it" : "Lowered: back where its own state puts it", "ok"), ...readAgain(moved));
     }
     case "FailedUndo": return say(model, message.status === 409 ? "That changed since: nothing undone" : message.message, "error");
@@ -1064,6 +1086,7 @@ const step = (model: AppModel, message: AppMessage): Return => {
       return message.n === model.toast.n ? go({ ...model, toast: { ...model.toast, shown: false } }) : go(model);
     case "ElapsedCopyFeedback":
       return message.n === model.copyFeedback.n ? go({ ...model, copyFeedback: { ...model.copyFeedback, shown: false } }) : go(model);
+    case "SucceededReview": return say(model, "Investigation marked reviewed.", "ok");
     case "SucceededInvestigate":
       return also(say(model, "Investigation queued: independent readings, then a challenger if most say real.", "ok"), ...readAgain(model));
     case "SucceededRequestFix":
@@ -1117,15 +1140,21 @@ const step = (model: AppModel, message: AppMessage): Return => {
  * every newer snapshot), the bar learns where a prompt on it goes, and its row scrolls into view.
  */
 export const update = (model: AppModel, message: AppMessage): Return => {
-  const result = step(model, message);
+  const stepped = step(model, message);
+  const current = stepped.model, focus = current.focus;
+  const lead = current.investigation
+    ? current.snapshot?.jobs?.find((j) => j.id === current.investigation && j.kind === "investigation")?.subject
+    : !current.memberView && focus ? current.snapshot?.workGroups?.find((g) => g.members.includes(focus))?.lead : undefined;
+  const redirected = lead !== undefined && lead !== focus;
+  const result = redirected ? { ...stepped, model: { ...current, focus: lead } } : stepped;
   const next = result.model;
   const focusChanged = next.focus !== model.focus;
   const reads: Array<Command.Command<AppMessage, never, AppServices>> = [];
   // The address follows the page; an address the browser changed is already right.
-  const hash = routeHash(routeOf(next.focus, next.app, next.investigation));
-  if (hash !== routeHash(routeOf(model.focus, model.app, model.investigation)) && message._tag !== "ChangedUrl") {
+  const hash = routeHash(routeOf(next.focus, next.app, next.investigation, next.memberView));
+  if (redirected || (hash !== routeHash(routeOf(model.focus, model.app, model.investigation, model.memberView)) && message._tag !== "ChangedUrl")) {
     const stepped = (message._tag === "PressedKey" && (message.command === "next" || message.command === "previous")) || message._tag === "SucceededAct" || message._tag === "SucceededUndo";
-    reads.push(SetUrl({ hash, replace: stepped }));
+    reads.push(SetUrl({ hash, replace: stepped || redirected }));
     if (message._tag === "RequestedUrl" || message._tag === "PickedSubject" || message._tag === "PickedResult") reads.push(ScrollToTop());
   }
   if (m.isIncident(next.focus) && next.snapshot !== null && (focusChanged || next.snapshot.seq !== model.snapshot?.seq)) {
@@ -1342,7 +1371,7 @@ export const view = (model: AppModel, h: H<AppMessage>): Document => {
                 snapshot: model.snapshot,
                 focus: model.focus,
                 app: model.app,
-                investigation: model.investigation,
+                investigation: model.investigation, memberView: model.memberView,
                 detail,
                 connection,
                 serverNow,

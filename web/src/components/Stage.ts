@@ -34,6 +34,7 @@ const WhatsNewWindowSchema = Schema.Literals(["since", "24h"]);
 export const Props = Schema.Struct({
   snapshot: Schema.NullOr(Snapshot),
   focus: Schema.NullOr(Schema.String),
+  memberView: Schema.optional(Schema.Boolean),
   /** The app open on its own page when nothing is in focus. */
   app: Schema.NullOr(Schema.String),
   /** The investigation open on a problem's page. */
@@ -54,7 +55,7 @@ export const Props = Schema.Struct({
 export type Props = typeof Props.Type;
 
 /** What the item's buttons ask for; the page decides what each means. */
-export const ItemAction = Schema.Literals(["done", "later", "worse", "never", "undo", "investigate", "open", "copyHandoff", "handoffSheet", "correct", "fix", "raise", "lower"]);
+export const ItemAction = Schema.Literals(["done", "later", "worse", "never", "undo", "investigate", "open", "copyHandoff", "handoffSheet", "correct", "fix", "raise", "lower", "review", "verifyMember"]);
 export type ItemAction = typeof ItemAction.Type;
 
 /** What the owner is writing to the agents about the problem on screen: kept while they type, cleared when it is sent. */
@@ -275,7 +276,7 @@ const Decide = (h: H, i: Incident, d: ItemDetail | null, props: Props, next: str
   const fixing = (d?.fixes ?? []).some((f) => ["queued", "proposing", "verifying", "verified", "published", "draft"].includes(f.state));
   const ready = d?.fixes.some((f) => f.action) ?? false;
   const running = d?.investigations.some((x) => !x.result && (x.state === "queued" || x.state === "running"));
-  const canFix = done !== undefined && d?.fixable === true && !fixing;
+  const canFix = done !== undefined && !done.members?.length && (done.subject ?? i.id) === i.id && d?.fixable === true && !fixing;
   const suggestion = ready ? "A verified fix is ready: review it under Fix and open its draft pull request."
     : next !== null ? next
     : running ? "Agents are looking into it; their conclusion appears below."
@@ -293,6 +294,7 @@ const Decide = (h: H, i: Incident, d: ItemDetail | null, props: Props, next: str
       "div",
       { class: "decide-group" },
       canFix && Button(h, off, "fix", "Prepare a fix", "Have an agent choose and verify a fix (f)", true),
+      props.memberView && d?.fixable && !running && !fixing && Button(h, off, "verifyMember", "Verify this issue for a fix", "Investigate this issue against its own deployment and evidence"),
       i.way == null && (i.raised
         ? Button(h, off, "lower", "Lower", "Take back your raise; it goes where its own state puts it (e)")
         : i.group !== "needsYou" && Button(h, off, "raise", "Raise to Needs you", "Worth a look: keep it in Needs you until you put it away (e)")),
@@ -750,6 +752,7 @@ const CauseView = (h: H, focus: string, props: Props, snapshot: Snapshot) => {
   const releases = [...new Map(members.flatMap((i) => (i.since != null ? [[i.since.seq, i.since] as const] : []))).values()];
   const pulls = members.flatMap((i) => (i.pull != null ? [{ i, pull: i.pull }] : []));
   const turns = c.turns ?? [];
+  const lead = snapshot.workGroups?.find((g) => g.causes.includes(c.id))?.lead ?? c.members[0];
   return el(
     h,
     "article",
@@ -789,7 +792,8 @@ const CauseView = (h: H, focus: string, props: Props, snapshot: Snapshot) => {
             h,
             "div",
             { class: "actions" },
-            el(h, "button", { class: ["btn", "primary"], attrs: { type: "button", "data-action": "open" }, on: [h.OnClick(Message.ClickedAction({ action: "open" }))] }, "Open in OpenCode"),
+            lead && el(h, "a", { class: ["btn", "primary"], attrs: { href: hrefOf({ kind: "problem", id: lead, investigation: null }) } }, "Open lead issue"),
+            el(h, "button", { class: "btn", attrs: { type: "button", "data-action": "open" }, on: [h.OnClick(Message.ClickedAction({ action: "open" }))] }, "Open in OpenCode"),
             open.length > 0 && el(h, "button", { class: "btn", attrs: { type: "button", "data-done-all": "" }, on: [h.OnClick(Message.ClickedDoneAll({ ids: open.map((i) => i.id) }))] }, `Mark all ${open.length} done`),
             el(h, "button", { class: "btn", attrs: { type: "button", "data-dissolve": "" }, on: [h.OnClick(Message.ClickedDissolve({ id: c.id }))] }, "These are not one cause"),
           ),
@@ -842,9 +846,41 @@ const onsetBucketIndex = (spark: ReadonlyArray<number | null>): number | null =>
   return first >= 0 ? first : null;
 };
 
+const GroupWorkspace = (h: H, model: Model, i: Incident, d: ItemDetail | null, props: Props, snapshot: Snapshot,
+  group: NonNullable<Snapshot["workGroups"]>[number]) => {
+  const members = group.members.flatMap((id) => snapshot.incidents.filter((m) => m.id === id));
+  const causes = (snapshot.sharedCauses ?? []).filter((c) => group.causes.includes(c.id));
+  const jobs = d?.investigations ?? [];
+  const working = jobs.some((j) => (j.state === "queued" || j.state === "running") &&
+    j.members?.length === members.length && group.members.every((id) => j.members?.includes(id)));
+  const off = props.connection === "down";
+  return el(h, "article", { class: "problem", attrs: { "data-group-workspace": i.id } },
+    Crumbs(h, [i.app, hrefOf({ kind: "app", app: i.app })]),
+    el(h, "header", { class: "problem-head" },
+      el(h, "p", { class: "eyebrow" }, `${i.app} · ${members.length} grouped issues`),
+      el(h, "h2", { class: "headline" }, causes[0]?.title ?? i.title),
+      el(h, "p", { class: "standfirst" }, `Lead issue: ${i.title} · ${members.filter((m) => m.active && !m.way).length} active and open`)),
+    el(h, "section", { class: "block" },
+      ...causes.map((c) => el(h, "p", {}, c.summary, " ", el(h, "a", { attrs: { href: hrefOf({ kind: "cause", id: c.id }) } }, "Manage grouping"))),
+      working ? el(h, "p", { class: "under-way" }, "Group investigation in progress") : Button(h, off, "investigate", "Investigate group", "Investigate the evidence across these issues", true),
+      Button(h, off, "open", "Open in OpenCode", "Open a session with the group context")),
+    el(h, "section", { class: "block", attrs: { "data-group-members": "" } },
+      el(h, "h2", { class: "block-title" }, "Issues in this group"),
+      el(h, "ul", { class: "plain-list" }, ...members.map((m) => el(h, "li", {},
+        el(h, "a", { attrs: { href: hrefOf({ kind: "member", id: m.id }) } }, m.title),
+        ` · ${m.environment} · ${m.way?.kind ?? (m.active ? "active" : "quiet")}${m.id === i.id ? " · lead" : ""}`)))),
+    el(h, "section", { class: "block" }, el(h, "h2", { class: "block-title" }, "Investigations"),
+      jobs.length ? el(h, "ul", { class: "plain-list" }, ...[...jobs].reverse().map((j) =>
+        el(h, "li", {}, el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id: j.subject ?? i.id, investigation: j.jobId }) } },
+          j.members?.length ? `Group investigation · ${j.members.length} issues` : j.originalTitle ?? snapshot.incidents.find((m) => m.id === j.subject)?.title ?? i.title),
+          ` · ${j.result ? VERDICT[j.result.verdict] : j.state}`))) : el(h, "p", { class: "muted" }, "No investigations yet.")),
+    Talk(h, model, d, off));
+};
+
 const ProblemView = (h: H, model: Model, i: Incident, d: ItemDetail | null, props: Props, snapshot: Snapshot) => {
   const now = props.serverNow ?? snapshot.atMs;
   const t = told(i, d);
+  const workspace = snapshot.workGroups?.find((g) => g.members.includes(i.id));
   // The release it was first seen after is the service's: the latest rollout at or before its first provider time.
   const since = sinceText(i.since), began = i.since != null && soonAfter(i.since.afterMs);
   const sources = snapshot.sources.filter((x) => x.app === i.app && x.environment === i.environment);
@@ -873,6 +909,7 @@ const ProblemView = (h: H, model: Model, i: Incident, d: ItemDetail | null, prop
     ),
     wayText !== null && el(h, "p", { class: "status-note" }, wayText, way?.reason ? ` Your note: “${way.reason}”.` : ""),
     i.returned != null && way == null && el(h, "p", { class: ["status-note", "back"] }, `It came back: ${i.returned.reason}`),
+    workspace && el(h, "a", { attrs: { href: hrefOf({ kind: "problem", id: workspace.lead, investigation: null }) } }, "Back to the group’s lead issue"),
     ...CauseNotes(h, i, snapshot),
     i.raised === true && way == null && el(h, "p", { class: ["status-note", "back"] }, i.raisedWhy ? `Overwatch raised this: ${i.raisedWhy}` : "You raised this: it stays in Needs you until you put it away or lower it."),
     el(
@@ -1009,9 +1046,12 @@ const InvestigationView = (h: H, i: Incident, d: ItemDetail, jobId: string, prop
   const now = props.serverNow ?? snapshot.atMs;
   const n = d.investigations.findIndex((x) => x.jobId === jobId);
   const inv = d.investigations[n];
-  const headline = told(i, d).headline;
-  const back = hrefOf({ kind: "problem", id: i.id, investigation: null });
-  const crumbs = Crumbs(h, [i.app, hrefOf({ kind: "app", app: i.app })], [i.environment, hrefOf({ kind: "env", app: i.app, env: i.environment })], [headline, back], [`Investigation ${n + 1}`, null]);
+  const original = snapshot.incidents.find((member) => member.id === inv?.subject) ?? i;
+  const headline = inv?.originalTitle ?? original.title;
+  const environment = inv?.environment ?? original.environment;
+  const lead = snapshot.workGroups?.find((g) => g.members.includes(i.id))?.lead ?? i.id;
+  const back = hrefOf({ kind: "problem", id: lead, investigation: null });
+  const crumbs = Crumbs(h, [i.app, hrefOf({ kind: "app", app: i.app })], [environment, hrefOf({ kind: "env", app: i.app, env: environment })], [headline, back], [`Investigation ${n + 1}`, null]);
   if (inv === undefined) return el(h, "article", { class: "investigation" }, crumbs, el(h, "h2", { class: "headline" }, "This investigation is not recorded for this problem."), el(h, "a", { attrs: { href: back } }, "← Back to the problem"));
   const started = d.history.find((e) => e.kind === "investigation_queued" && e.data.job === jobId);
   const finished = d.history.find((e) => e.kind === "adjudicated" && e.data.job === jobId);
@@ -1032,6 +1072,15 @@ const InvestigationView = (h: H, i: Incident, d: ItemDetail, jobId: string, prop
       el(h, "p", { class: "standfirst" }, c ? c.how : "Each agent works on its own copy of the evidence and does not see the others."),
       el(h, "p", { class: "logged" }, el(h, "span", {}, "About"), el(h, "a", { attrs: { href: back } }, headline)),
     ),
+    inv.members && el(h, "section", { class: "block" },
+      el(h, "h2", { class: "block-title" }, "Issues included when this investigation started"),
+      el(h, "ul", { class: "plain-list" }, ...inv.members.map((id) => {
+        const member = snapshot.incidents.find((x) => x.id === id);
+        return el(h, "li", {}, member ? `${member.environment} · ${member.title}` : id);
+      }))),
+    r !== null && (snapshot.pendingReviews?.some((j) => j.jobId === jobId)
+      ? Button(h, props.connection === "down", "review", "Mark reviewed", "Remove this result from the review list", true)
+      : snapshot.pendingReviews != null && el(h, "p", { class: "muted" }, "Reviewed")),
     r !== null && InShort(h, r, d, challenge),
     r !== null &&
       el(
@@ -1246,5 +1295,14 @@ export const view = defineView<Model, Message, Props>((model, props, h) => {
   const i = snapshot?.incidents.find((x) => x.id === focus) ?? d?.incident;
   if (snapshot === null || i === undefined) return el(h, "section", stage, el(h, "div", { class: "page" }, el(h, "p", { class: "quiet-note" }, "Loading…")));
   if (props.investigation !== null && d !== null) return el(h, "section", stage, InvestigationView(h, i, d, props.investigation, props, snapshot));
+  const group = snapshot.workGroups?.find((g) => g.lead === i.id);
+  if (group && !props.memberView && !props.investigation) return el(h, "section", stage, GroupWorkspace(h, model, i, d, props, snapshot, group));
+  if (d && props.memberView) {
+    const investigations = d.investigations.filter((j) => (j.subject ?? i.id) === i.id && !j.members?.length);
+    const pooled = new Set(d.investigations.filter((j) => j.members?.length).map((j) => j.jobId));
+    const member = { ...d, investigations, findings: d.findings.filter((f) => (f.subject ?? i.id) === i.id && !pooled.has(f.jobId ?? "")),
+      history: d.history.filter((e) => (e.subject ?? i.id) === i.id && !pooled.has(String(e.data.job))) };
+    return el(h, "section", stage, ProblemView(h, model, i, member, props, snapshot));
+  }
   return el(h, "section", stage, ProblemView(h, model, i, d, props, snapshot));
 });

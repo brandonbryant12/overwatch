@@ -68,12 +68,13 @@ export const admission = Effect.fnUntraced(function* (incident: string, jobId: s
   const config = yield* AppConfig;
   const inc = yield* sql.get<{ id: string; app: string; environment: string; source: string; reading: string; active: number; way: string | null; exact: number; first_seq: number; title: string }>("SELECT * FROM incidents WHERE id = ?", incident);
   if (!inc) return yield* apiError(404, `no item ${incident}`);
-  const job = yield* sql.get<{ subject: string; kind: string; state: string; result: string | null }>("SELECT subject, kind, state, result FROM jobs WHERE id = ?", jobId);
+  const job = yield* sql.get<{ subject: string; kind: string; state: string; result: string | null; grouped: string | null }>("SELECT subject, kind, state, result, json_type(inputs, '$.group') AS grouped FROM jobs WHERE id = ?", jobId);
   if (!job) return yield* apiError(404, `no investigation ${jobId}`);
   if (job.kind !== "investigation" || job.subject !== incident) return yield* apiError(409, "that investigation is not about this problem");
   const policy = config.apps[inc.app]?.fixes, fixMode = policyFor(config, inc.app, inc.environment).fixMode;
   const halt = (state: "blocked" | "ineligible", reason: string) => ({ state, reason: reason as string | null, inc, policy, previous: null as string | null, deployed: null as string | null });
   if (!policy || fixMode === "off") return halt("blocked", !policy ? `fix proposals are not enabled for ${inc.app} (apps.${inc.app}.fixes)` : `fix proposals are turned off for ${inc.app}/${inc.environment} (policy.fixMode)`);
+  if (job.grouped) return halt("ineligible", "A group investigation spans several problems. A fix requires evidence specific to this problem and deployment.");
   const gates = yield* gatesStand(inc.app);
   if (gates) return halt("blocked", gates);
   const r = job.result ? (JSON.parse(job.result) as { verdict: string; observed: boolean; planned: number; counts: Record<string, number>; challenge: { outcome: string | null } | null }) : null;
@@ -307,7 +308,7 @@ export class Fixes extends Context.Service<Fixes, FixesShape>()("overwatch/Fixes
 
       const work = Effect.gen(function* () {
         for (const j of yield* store.all<{ id: string; subject: string }>(
-          "SELECT j.id, j.subject FROM jobs j JOIN incidents i ON i.id = j.subject WHERE j.kind = 'investigation' AND j.state = 'completed' AND NOT EXISTS (SELECT 1 FROM fixes f WHERE f.job_id = j.id) ORDER BY j.created_seq DESC LIMIT 20")) {
+          "SELECT j.id, j.subject FROM jobs j JOIN incidents i ON i.id = j.subject WHERE j.kind = 'investigation' AND j.state = 'completed' AND json_type(j.inputs, '$.group') IS NULL AND NOT EXISTS (SELECT 1 FROM fixes f WHERE f.job_id = j.id) ORDER BY j.created_seq DESC LIMIT 20")) {
           if ((yield* admission(j.subject, j.id)).state === "queued") yield* store.tx((w) => admit(w, j.subject, j.id, "automatic"));
         }
         const next = yield* store.get<Row>(`SELECT * FROM fixes WHERE state IN (${ACTIVE.map((s) => `'${s}'`).join(",")}) ORDER BY seq LIMIT 1`);

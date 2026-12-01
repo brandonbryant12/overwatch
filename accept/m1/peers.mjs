@@ -226,6 +226,12 @@ export async function peers(world) {
       const [, sid, op] = path.match(/^\/api\/session\/([^/]+)(?:\/([^/]+))?$/) ?? []
       const s = p.sessions.get(sid)
       if (!s) return send({ message: "not found" }, 404)
+      if (!op && req.method === "PATCH" && body.archived === true) {
+        if (w.failArchive) return send({}, 503)
+        s.archived = true
+        res.writeHead(204).end()
+        return
+      }
       if (!op) return send({ data: s })
       if (op === "message") return send({ data: [...s.history].reverse(), cursor: { next: null } })
       if (op === "inbox") return send({ data: [] })

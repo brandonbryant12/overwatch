@@ -86,6 +86,7 @@ export interface OpenCode {
     permit: Permit,
     input: { readonly id: string; readonly title: string; readonly agent: string | null; readonly model: string | null; readonly directory: string },
   ) => Effect.Effect<{ readonly url: string | null }, Unavailable | PeerError>;
+  readonly archive: (permit: Permit, session: string) => Effect.Effect<void, Unavailable | PeerError>;
   readonly prompt: (permit: Permit, session: string, input: { readonly id: string; readonly text: string }) => Effect.Effect<void, Unavailable | PeerError>;
   /** The session's history, oldest first. */
   readonly messages: (session: string) => Effect.Effect<Message[], Unavailable | PeerError>;
@@ -110,8 +111,8 @@ export class OpenCodeClient extends Context.Service<OpenCodeClient, { readonly c
       /** `password` is a secret reference, read on each call; `fallback` a password from OpenCode's own registration. */
       const peer = (url: string, password: string | null, fallback: Redacted.Redacted<string> | null): OpenCode => {
         const auth = password ? secret(password).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)) : Effect.succeed(fallback);
-        const call = <A, I>(schema: Schema.ConstraintCodec<A, I, never, never>, path: string, body?: unknown): Effect.Effect<A, Unavailable | PeerError> => Effect.gen(function* () {
-            let request = (body === undefined ? HttpClientRequest.get(url + path) : HttpClientRequest.post(url + path).pipe(HttpClientRequest.bodyJsonUnsafe(body))).pipe(HttpClientRequest.acceptJson);
+        const call = <A, I>(schema: Schema.ConstraintCodec<A, I, never, never>, path: string, body?: unknown, method: "POST" | "PATCH" = "POST"): Effect.Effect<A, Unavailable | PeerError> => Effect.gen(function* () {
+            let request = (body === undefined ? HttpClientRequest.get(url + path) : HttpClientRequest.make(method)(url + path).pipe(HttpClientRequest.bodyJsonUnsafe(body))).pipe(HttpClientRequest.acceptJson);
             const value = yield* auth;
             if (value) request = HttpClientRequest.basicAuth(request, "opencode", value);
             const response = yield* http.execute(request).pipe(Effect.mapError((e) => new Unavailable({ message: `OpenCode is not answering at ${url} (${e.message})` })));
@@ -119,8 +120,9 @@ export class OpenCodeClient extends Context.Service<OpenCodeClient, { readonly c
               yield* response.text.pipe(Effect.ignore);
               return yield* response.status >= 500
                 ? new Unavailable({ message: `OpenCode answered ${response.status}` })
-                : new PeerError({ message: `OpenCode answered ${response.status} for ${path.replace(/\/session\/[^/?]+/, "/session/…")}` });
+                : new PeerError({ status: response.status, message: `OpenCode answered ${response.status} for ${path.replace(/\/session\/[^/?]+/, "/session/…")}` });
             }
+            if (method === "PATCH") return yield* Schema.decodeUnknownEffect(schema)(null).pipe(Effect.orDie);
             return yield* HttpClientResponse.schemaBodyJson(schema)(response).pipe(
               Effect.mapError((e) => new PeerError({ message: `OpenCode's reply to ${path.replace(/\/session\/[^/?]+/, "/session/…")} could not be read (${e.message})` })));
           }).pipe(
@@ -142,6 +144,7 @@ export class OpenCodeClient extends Context.Service<OpenCodeClient, { readonly c
             const made = yield* call(Session, "/api/session", {
               id: input.id, title: input.title, location: { directory: input.directory }, ...(input.agent ? { agent: input.agent } : {}), ...(model ? { model } : {}),});
             return { url: made.data?.url ?? null }; }),
+        archive: (permit, id) => Effect.sync(() => permit.spend("peer", [id])).pipe(Effect.andThen(call(Anything, session(id), { archived: true }, "PATCH")), Effect.asVoid),
         prompt: (permit, id, input) => spend(permit).pipe(Effect.andThen(call(Anything, `${session(id)}/prompt`, { id: input.id, text: input.text })), Effect.asVoid),
         messages: (id) =>
           call(Messages, `${session(id)}/message?order=desc&limit=200`).pipe(

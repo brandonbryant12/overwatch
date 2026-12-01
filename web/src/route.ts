@@ -20,6 +20,7 @@ export type Route =
   | { readonly kind: "env"; readonly app: string; readonly env: string }
   | { readonly kind: "source"; readonly id: string }
   | { readonly kind: "problem"; readonly id: string; readonly investigation: string | null }
+  | { readonly kind: "member"; readonly id: string }
   | { readonly kind: "cause"; readonly id: string };
 
 const HOME: Route = { kind: "home" };
@@ -43,6 +44,7 @@ export function parseRoute(hash: string | null | undefined): Route {
   if (head === "apps" && a && !b) return { kind: "app", app: a };
   if (head === "apps" && a && b && !c) return { kind: "env", app: a, env: b };
   if (head === "sources" && a && !b) return { kind: "source", id: a };
+  if (head === "members" && a && !b) return { kind: "member", id: a };
   if (head === "causes" && a && !b) return { kind: "cause", id: a };
   if (head === "problems" && a && !b) return { kind: "problem", id: a, investigation: null };
   if (head === "problems" && a && b === "investigations" && c && !d) return { kind: "problem", id: a, investigation: c };
@@ -57,13 +59,14 @@ export function routeHash(route: Route): string {
     case "app": return `#/apps/${e(route.app)}`;
     case "env": return `#/apps/${e(route.app)}/${e(route.env)}`;
     case "source": return `#/sources/${e(route.id)}`;
+    case "member": return `#/members/${e(route.id)}`;
     case "cause": return `#/causes/${e(route.id)}`;
     case "problem": return route.investigation ? `#/problems/${e(route.id)}/investigations/${e(route.investigation)}` : `#/problems/${e(route.id)}`;
   }
 }
 
 /** The page's own state as a route: what is in focus, the app open when nothing is, and the investigation open. */
-export function routeOf(focus: string | null, app: string | null, investigation: string | null): Route {
+export function routeOf(focus: string | null, app: string | null, investigation: string | null, member = false): Route {
   if (focus === null) return app === null ? HOME : { kind: "app", app };
   if (focus.startsWith("env:")) {
     const rest = focus.slice(4), slash = rest.indexOf("/");
@@ -71,17 +74,18 @@ export function routeOf(focus: string | null, app: string | null, investigation:
   }
   if (focus.startsWith("src:")) return { kind: "source", id: focus.slice(4) };
   if (focus.startsWith("cause:")) return { kind: "cause", id: focus.slice(6) };
-  return { kind: "problem", id: focus, investigation };
+  return member ? { kind: "member", id: focus } : { kind: "problem", id: focus, investigation };
 }
 
 /** What a route puts in focus (the service's subject), the app it opens and the investigation it opens. */
-export function stateOf(route: Route): { readonly focus: string | null; readonly app: string | null; readonly investigation: string | null } {
+export function stateOf(route: Route): { readonly focus: string | null; readonly app: string | null; readonly investigation: string | null; readonly member?: boolean } {
   switch (route.kind) {
     case "home": return { focus: null, app: null, investigation: null };
     case "app": return { focus: null, app: route.app, investigation: null };
     case "env": return { focus: `env:${route.app}/${route.env}`, app: null, investigation: null };
     case "source": return { focus: `src:${route.id}`, app: null, investigation: null };
     case "cause": return { focus: `cause:${route.id}`, app: null, investigation: null };
+    case "member": return { focus: route.id, app: null, investigation: null, member: true };
     case "problem": return { focus: route.id, app: null, investigation: route.investigation };
   }
 }

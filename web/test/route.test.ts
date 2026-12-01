@@ -14,11 +14,12 @@ test("every route survives its own address, names with slashes and spaces includ
     { kind: "problem", id: "inc_1", investigation: null },
     { kind: "problem", id: "inc_1", investigation: "job 2/x" },
     { kind: "cause", id: "cause_1" },
+    { kind: "member", id: "inc_1" },
   ];
   for (const r of routes) assert.deepEqual(parseRoute(routeHash(r)), r);
   for (const r of routes) {
     const s = stateOf(r);
-    assert.deepEqual(routeOf(s.focus, s.app, s.investigation), r);
+    assert.deepEqual(routeOf(s.focus, s.app, s.investigation, s.member), r);
   }
 });
 

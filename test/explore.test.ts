@@ -10,8 +10,9 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { Effect } from "effect";
-import { learn } from "../src/agents.ts";
+import { learn, queueInvestigation } from "../src/agents.ts";
 import { causes, group, related, tick as causeTick } from "../src/causes.ts";
+import { AppConfig } from "../src/config.ts";
 import { clock } from "../src/clock.ts";
 import { casesOf, note, notesOf, recall, remembered } from "../src/notes.ts";
 import { tick as releaseTick } from "../src/releases.ts";
@@ -64,7 +65,7 @@ const asRun = (rig: Rig, subject: string, deployed: string) => Effect.gen(functi
     const seq = yield* w.event("job", null, {});
     yield* w.run("INSERT INTO jobs (id, kind, subject, title, state, reason, created_seq) VALUES ('job_1', 'investigation', ?, 't', 'running', NULL, ?)", subject as Clean, seq);
     yield* w.run("INSERT INTO runs (id, job_id, attempt, session_id, state, calls, code, started_ms, role) VALUES ('run_1', 'job_1', 1, 'ses_run', 'active', 0, ?, 0, 'investigator')", json({ expected: deployed, read: deployed, deployed: true })); }));
-  tools.contexts.set("run_1", { telemetry: { pods: [] }, repo: rig.repo, deadline: clock.mono() + 10 * MIN, role: "investigator", app: "shop", environment: "prod", subject });
+  tools.contexts.set("run_1", { telemetry: { pods: [{ at: T0, text: "Pool exhausted", origin: "telemetry" }] }, repo: rig.repo, deadline: clock.mono() + 10 * MIN, role: "investigator", app: "shop", environment: "prod", subject });
   type Delivered = { pieces: Array<{ handle: string; source: string; text: string }> };
   const call = (name: string, args: unknown = {}) => tools.call("ses_run", name, args) as Effect.Effect<Delivered, unknown>;
   const refused = (name: string, args: unknown = {}) => Effect.map(Effect.flip(tools.call("ses_run", name, args)), (e) => String((e as { message?: string }).message));
@@ -208,9 +209,9 @@ test("what an investigation leaves is what the next one is told: lessons, shared
     yield* rig.store.tx((w) => Effect.gen(function* () {
       const seq = yield* w.event("adjudicated", "inc_pool" as Clean, {});
       yield* w.run("INSERT INTO jobs (id, kind, subject, title, state, reason, created_seq, result) VALUES ('job_p', 'investigation', 'inc_pool', 't', 'completed', NULL, ?, ?)", seq, json({ ...result, seq })); }));
-    yield* finding("f_1", "run_1", "real", { title: "Orders wait for a database connection", cause: "The release shrank the pool from 20 to 5", ruled_out: ["database latency"], lesson: "Check pool_size in config/database.json before blaming the database.", same_cause_as: ["inc_pay", "inc_missing"] });
-    yield* finding("f_2", "run_2", "real", { cause: "pool_size changed", ruled_out: ["traffic"], lesson: "Check pool_size in config/database.json before blaming the database.", same_cause_as: ["inc_pay"] });
-    yield* finding("f_3", "run_3", "not_real", { cause: "a blip", lesson: "Ignore it.", same_cause_as: ["inc_other"] });
+    yield* finding("f_1", "run_1", "real", { title: "Orders wait for a database connection", cause: "The release shrank the pool from 20 to 5", ruled_out: ["database latency"], lesson: "Check pool_size in config/database.json before blaming the database.", same_cause_as: ["inc_pay", "inc_other"], correlated: ["inc_pay"] });
+    yield* finding("f_2", "run_2", "real", { cause: "pool_size changed", ruled_out: ["traffic"], lesson: "Check pool_size in config/database.json before blaming the database.", same_cause_as: ["inc_pay"], correlated: ["inc_pay"] });
+    yield* finding("f_3", "run_3", "not_real", { cause: "a blip", lesson: "Ignore it.", same_cause_as: ["inc_other"], correlated: ["inc_other"] });
     yield* rig.store.tx((w) => learn(w, { id: "job_p", subject: "inc_pool", app: "shop", title: "ERROR orders: pool exhausted" }, ["f_1", "f_2"], "real"));
 
     // One lesson, said twice, is kept once; the dissenter's is not kept at all.
@@ -255,4 +256,42 @@ test("the review counts patterns across problems: what returns, files behind sev
     // Put away, a problem that kept coming back is no longer something to improve now.
     yield* act("inc_pool", { action: "done" }, null);
     assert.deepEqual((yield* review).recurring, []);
+  }), { remote: false }));
+
+test("a correlation filing cites the candidate observation and local telemetry together", () =>
+  inRig((rig) => Effect.gen(function* () {
+    const { config } = yield* released(rig);
+    const { call, refused } = yield* asRun(rig, "inc_pool", config);
+    const local = (yield* call("ow_telemetry", { source: "pods" })).pieces[0]!;
+    const candidate = (yield* call("ow_related", { id: "inc_pay" })).pieces[0]!;
+    const body = { verdict: "real", cause: "Both sites wait on the pool", same_cause_as: ["inc_pay"], ruled_out: [], not_checked: [], next_check: "capacity",
+      impact: "requests wait", affected: [], since: null, status: "investigated" };
+    const claim = (evidence: string[]) => ({ ...body, claims: [{ statement: body.cause, evidence }] });
+    assert.match(yield* refused("ow_finding", claim([local.handle])), /cite its ow_related/);
+    assert.match(yield* refused("ow_finding", claim([candidate.handle])), /own telemetry/);
+    writeFileSync(join(rig.dataDir, "kubectl.out"), "NAME READY STATUS\nother 1/1 Running\n");
+    const live = (yield* call("ow_kube", { what: "pods" })).pieces[0]!;
+    assert.match(yield* refused("ow_finding", claim([candidate.handle, live.handle])), /own telemetry/);
+    yield* call("ow_finding", claim([local.handle, candidate.handle]));
+    const row = yield* rig.store.get<{ body: string }>("SELECT body FROM findings WHERE run_id = 'run_1'");
+    assert.deepEqual(JSON.parse(row!.body).correlated, ["inc_pay"]);
+  }).pipe(Effect.provide(Tools.layer)), { remote: false }));
+
+test("an automatic group keeps the eligible environment's revision and the largest reader requirement", () =>
+  inRig((rig) => Effect.gen(function* () {
+    yield* rig.problem("inc_staging", "stage", "payments", T0);
+    yield* rig.problem("inc_production", "prod", "payments", T0);
+    yield* rig.deploy("stage", "staging-revision", T0);
+    yield* rig.deploy("prod", "production-revision", T0);
+    yield* group({ title: "Payments", incidents: ["inc_staging", "inc_production"] }, "owner");
+    const config = yield* AppConfig;
+    const policy: typeof config = { ...config, envPolicies: { ...config.envPolicies, "shop/stage": { investigate: false, readings: 1 }, "shop/prod": { investigate: true, readings: 3 } } };
+    const job = yield* rig.store.tx((w) => queueInvestigation(w, "inc_production", "automatic")).pipe(Effect.provideService(AppConfig, policy));
+    const row = yield* rig.store.get<{ subject: string; inputs: string }>("SELECT subject, inputs FROM jobs WHERE id = ?", job);
+    const frozen = JSON.parse(row!.inputs);
+    assert.equal(row!.subject, "inc_staging");
+    assert.equal(frozen.group.reference, "inc_production");
+    assert.equal(frozen.revision, "production-revision");
+    assert.equal(frozen.planned, 3);
+    assert.ok(frozen.group.description.some((line: string) => line.includes("staging-revision")));
   }), { remote: false }));

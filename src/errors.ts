@@ -37,7 +37,7 @@ export const cliExit = (code: number, kind: string, message: string) => new CliE
 export class BackupError extends Schema.TaggedError<BackupError>()("BackupError", { message: Schema.String }) {}
 
 /** OpenCode answered, but refused or could not be read (a 4xx, or a reply of an unknown shape): the work it was for fails. */
-export class PeerError extends Schema.TaggedError<PeerError>()("PeerError", { message: Schema.String }) {}
+export class PeerError extends Schema.TaggedError<PeerError>()("PeerError", { message: Schema.String, status: Schema.optionalKey(Schema.Number) }) {}
 
 /** A rule stops a fix attempt in a final state (`state`: blocked, ineligible, stale, refused), with the reason. */
 export class FixStop extends Schema.TaggedError<FixStop>()("FixStop", { state: Schema.String, message: Schema.String }) {}

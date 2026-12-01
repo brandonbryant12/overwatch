@@ -15,7 +15,7 @@ import { OpenCodeClient } from "./opencode.ts";
 import { createServer } from "node:http";
 import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
-import { Agents } from "./agents.ts";
+import { queueAdmissions, Agents } from "./agents.ts";
 import { brief } from "./brief.ts";
 import { clock } from "./clock.ts";
 import { Collector } from "./collect.ts";
@@ -32,6 +32,7 @@ import { causes, dissolve, ownerGroup, tick as causeTick } from "./causes.ts";
 import { tick as latencyTick } from "./latency.ts";
 import { casesOf, forget, notesOf, ownerNote } from "./notes.ts";
 import { releases, tick as releaseTick } from "./releases.ts";
+import { reviewInvestigation } from "./investigation-review.ts";
 import { review } from "./review.ts";
 import { errorText } from "./redact.ts";
 import { snapshot } from "./snapshot.ts";
@@ -179,7 +180,8 @@ export const serve = (options: { readonly demo: boolean; readonly ready: (url: s
         const WRITES: ReadonlyArray<readonly [HttpRouter.PathInput, Guard<Needs>]> = [
           ["/v2/ask", { keyed: (_, b) => ask(b) }],
           ["/v2/open", { keyed: (_, b) => agents.open(String(b.subject ?? "")) }],
-          ["/v2/items/:id/investigate", { keyed: (p) => agents.investigate(p.id!), code: 202 }],
+          ["/v2/jobs/:id/review", { keyed: (p) => reviewInvestigation(p.id!) }],
+          ["/v2/items/:id/investigate", { keyed: (p, b) => b.scope === undefined || b.scope === "member" ? agents.investigate(p.id!, b.scope) : apiError(400, "scope must be member when supplied"), code: 202 }],
           ["/v2/items/:id/lens", { command: (p) => generateLens(p.id!) }],
           ["/v2/items/:id/corrections", { keyed: (p, b) => agents.correct(p.id!, b) }],
           ["/v2/notes", { keyed: (_, b) => ownerNote(b) }],
@@ -257,6 +259,7 @@ export const serve = (options: { readonly demo: boolean; readonly ready: (url: s
             if (collect) yield* latencyTick; // each endpoint before and after a release
             if (collect) yield* releaseTick; // what each rollout contained, what started after it, where a fix got to
             if (collect) yield* causeTick; // problems the stored facts tie together
+            if (collect) yield* queueAdmissions;
             yield* store.expire(clock.now());
             yield* deadlines;
             if (collect) yield* agents.tick; // the demo contacts nothing

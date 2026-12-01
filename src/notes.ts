@@ -20,6 +20,7 @@ import { AppConfig } from "./config.ts";
 import { clock } from "./clock.ts";
 import { apiError } from "./errors.ts";
 import type { Plan } from "./inbox.ts";
+import { groupFor, leadOf } from "./workgroups.ts";
 import { clean } from "./redact.ts";
 import { type Clean, fold, Store, type Writer, sql } from "./store.ts";
 
@@ -51,8 +52,11 @@ export const note = Effect.fn("note")(function* (input: { app?: unknown; inciden
   const app = inc?.app ?? (Predicate.isString(input.app) ? input.app : "");
   if (!(app in config.apps)) return yield* apiError(inc ? 400 : 404, app ? `unknown app ${app}` : "name a problem (incident) or an app");
   const text = input.text;
-  const seq = yield* store.tx((w) => addNote(w, { app, incident: inc?.id ?? null, origin, kind: origin === "owner" && inc ? "context" : "lesson", text }));
-  return { seq, app, incident: inc?.id ?? null }; });
+  return yield* store.tx((w) => Effect.gen(function* () {
+    const incident = inc ? yield* leadOf(inc.id) : null;
+    const seq = yield* addNote(w, { app, incident, origin, kind: origin === "owner" && inc ? "context" : "lesson", text });
+    return { seq, app, incident };
+  })); });
 
 /** POST /v2/notes: the owner's note about a problem (`incident`) or an app, as a keyed write. */
 export const ownerNote = Effect.fn("ownerNote")(function* (body: Record<string, unknown>) {
@@ -64,7 +68,11 @@ export const ownerNote = Effect.fn("ownerNote")(function* (body: Record<string, 
   if (!(app in config.apps)) return yield* apiError(400, "name a problem (incident) or a watched app");
   return {
     op: "note", subject: inc?.id ?? `app:${app}`, body: { text },
-    change: (w) => Effect.map(addNote(w, { app, incident: inc?.id ?? null, origin: "owner", kind: inc ? "context" : "lesson", text }), (seq) => ({ seq, app, incident: inc?.id ?? null })),
+    change: (w) => Effect.gen(function* () {
+      const incident = inc ? yield* leadOf(inc.id) : null;
+      const seq = yield* addNote(w, { app, incident, origin: "owner", kind: inc ? "context" : "lesson", text });
+      return { seq, app, incident };
+    }),
   } satisfies Plan<{ seq: number | null; app: string; incident: string | null }, never, Store>; });
 
 /** POST /v2/notes/:seq/forget: the owner forgets a note. It stays in the record and is no longer read by anyone. */
@@ -82,6 +90,12 @@ export const notesOf = Effect.fnUntraced(function* (app: string | null, incident
     "SELECT * FROM notes WHERE forgotten = 0 AND (? IS NULL OR app = ?) ORDER BY (incident IS NOT NULL AND incident = ?) DESC, seq DESC LIMIT ?",
     app, app, incident ?? "", limit);
   return rows.map(noteOf); });
+
+export const contextNotes = Effect.fnUntraced(function* (incident: string) {
+  const group = yield* groupFor(incident);
+  return (yield* sql.all<NoteRow>("SELECT * FROM notes WHERE forgotten = 0 AND incident IN (SELECT value FROM json_each(?)) ORDER BY seq DESC LIMIT 60",
+    JSON.stringify(group?.members ?? [incident]))).map(noteOf);
+});
 
 export interface Case {
   readonly jobId: string; readonly incident: string; readonly app: string; readonly environment: string; readonly title: string; readonly headline: string | null;
@@ -136,7 +150,7 @@ export const noteLine = (n: Note) => `${day(n.atMs)} from ${WHO[n.origin]}${n.in
  */
 export const remembered = Effect.fnUntraced(function* (app: string, incident: string, title: string) {
   const notes = yield* notesOf(app, incident, 60);
-  const own = notes.filter((n) => n.incident === incident), rest = notes.filter((n) => n.incident !== incident && n.kind !== "context").slice(0, 12);
+  const own = (yield* contextNotes(incident)).filter((n) => n.origin === "owner"), rest = notes.filter((n) => n.origin !== "owner" || n.kind !== "context").slice(0, 12);
   const same = fold(title);
   const cases = (yield* casesOf(app, 40)).filter((c) => c.incident !== incident).sort((a, b) => Number(fold(b.title) === same) - Number(fold(a.title) === same)).slice(0, 8);
   return { context: own.map(noteLine), lessons: rest.map(noteLine), cases: cases.map(caseLine) }; });

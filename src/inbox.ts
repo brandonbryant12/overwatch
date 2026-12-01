@@ -19,6 +19,8 @@ type Kind = "done" | "later" | "never";
 interface Way { kind: Kind; seq: number; untilMs: number | null; when: "worse" | null; reason: string | null; atMs: number; delayMs: number | null; count: number; baseline: number; exact?: boolean; severity: string; previous: Way | null }
 interface Row { id: string; app: string; environment: string; source: string; title: string; severity: string; count: number; exact: number; active: number; way: string | null; returned: string | null; seen_seq: number; first_seq: number; decided_seq: number; seq: number; first_ms: number; last_ms: number }
 
+import { groupFor, leadOf, subjectsOf, workGroups } from "./workgroups.ts";
+
 export const GROUPS = ["needsYou", "new", "working", "quiet"] as const;
 export type Group = (typeof GROUPS)[number];
 export const HOUR = 3_600_000;
@@ -90,6 +92,16 @@ export const inbox = Effect.gen(function* () {
   for (const row of yield* sql.all<Row>("SELECT id, way, active, severity, app, environment FROM incidents WHERE way IS NULL ORDER BY first_seq, id")) {
     groups[groupOf(row, open, cfg)!].push(row.id);
   }
+  const membership = new Map((yield* workGroups).flatMap((g) => g.members.map((id) => [id, g.lead] as const)));
+  const shown = new Set<string>();
+  for (const priority of ["working", "needsYou", "new", "quiet"] as const) {
+    groups[priority] = groups[priority].flatMap((id) => {
+      const lead = membership.get(id) ?? id;
+      if (shown.has(lead)) return [];
+      shown.add(lead);
+      return [lead];
+    });
+  }
   return { seq: yield* sql.seq, groups }; });
 
 /** The incident fields the page shows, for every incident in the snapshot. */
@@ -103,7 +115,7 @@ export const rows = Effect.gen(function* () {
     spark.set(h.incident, s);
   }
   // A headline is a model's words about the problem: the latest investigation reading that gave one, else an AI lens.
-  const told = new Map((yield* sql.all<{ id: string; headline: string | null; summary: string | null }>(`SELECT incident AS id, json_extract(spec, '$.title') AS headline, json_extract(spec, '$.summary') AS summary FROM lenses WHERE json_extract(spec, '$.source') = 'ai' UNION ALL SELECT * FROM (SELECT j.subject, json_extract(f.body, '$.title'), json_extract(f.body, '$.summary') FROM findings f JOIN runs r ON r.id = f.run_id JOIN jobs j ON j.id = r.job_id WHERE j.kind = 'investigation' AND json_extract(f.body, '$.title') IS NOT NULL ORDER BY f.verdict = 'real', f.rowid)`)).map((t) => [t.id, t] as const));
+  const told = new Map((yield* sql.all<{ id: string; headline: string | null; summary: string | null }>(`SELECT incident AS id, json_extract(spec, '$.title') AS headline, json_extract(spec, '$.summary') AS summary FROM lenses WHERE json_extract(spec, '$.source') = 'ai' UNION ALL SELECT * FROM (SELECT j.subject, json_extract(f.body, '$.title'), json_extract(f.body, '$.summary') FROM findings f JOIN runs r ON r.id = f.run_id JOIN jobs j ON j.id = r.job_id WHERE j.kind = 'investigation' AND json_type(j.inputs, '$.group') IS NULL AND json_extract(f.body, '$.title') IS NOT NULL ORDER BY f.verdict = 'real', f.rowid)`)).map((t) => [t.id, t] as const));
   // The release each problem started after, with the pull request of its first suspect, and its latest fix's standing.
   const pullOf = new Map((yield* sql.all<{ key: string; number: number }>("SELECT c.seq || ':' || c.sha AS key, p.number FROM release_commits c JOIN pulls p ON p.url = c.pull")).map((r) => [r.key, r.number]));
   const since = new Map((yield* sql.all<{ incident: string; seq: number; revision: string; after_ms: number | null; suspects: string }>(
@@ -275,32 +287,35 @@ const applyAction = Effect.fnUntraced(function* (w: Writer, id: string, body: Re
 export const detail = Effect.fn("detail")(function* (id: string) {
   const row = (yield* rows).find((r) => r.id === id);
   if (!row) return yield* apiError(404, `no item ${id}`);
+  const group = yield* groupFor(id);
+  const subjects = group?.lead === id ? subjectsOf(group) : [id];
+  const ids = JSON.stringify(subjects);
   const history = (yield* sql.all<{ seq: number; at_ms: number; kind: string; subject: string; data: string }>(
-    "SELECT seq, at_ms, kind, subject, data FROM (SELECT * FROM events WHERE subject = ? ORDER BY seq DESC LIMIT 200) ORDER BY seq",
-    id,
+    "SELECT seq, at_ms, kind, subject, data FROM (SELECT * FROM events WHERE subject IN (SELECT value FROM json_each(?)) ORDER BY seq DESC LIMIT 200) ORDER BY seq",
+    ids,
   )).map((e) => ({ seq: e.seq, atMs: e.at_ms, kind: e.kind, subject: e.subject, data: JSON.parse(e.data) }));
-  const findings = (yield* sql.all<{ id: string; verdict: string; claims: string; body: string }>(
-    "SELECT f.id, f.verdict, f.claims, f.body FROM findings f JOIN runs r ON r.id = f.run_id JOIN jobs j ON j.id = r.job_id WHERE j.subject = ? AND j.kind <> 'trial' ORDER BY f.rowid",
-    id,
-  )).map((f) => ({ id: f.id, verdict: f.verdict, claims: JSON.parse(f.claims), body: JSON.parse(f.body) }));
+  const findings = (yield* sql.all<{ id: string; subject: string; jobId: string; verdict: string; claims: string; body: string }>(
+    "SELECT f.id, j.subject, j.id AS jobId, f.verdict, f.claims, f.body FROM findings f JOIN runs r ON r.id = f.run_id JOIN jobs j ON j.id = r.job_id WHERE j.subject IN (SELECT value FROM json_each(?)) AND j.kind <> 'trial' ORDER BY f.rowid",
+    ids,
+  )).map((f) => ({ id: f.id, subject: f.subject, jobId: f.jobId, verdict: f.verdict, claims: JSON.parse(f.claims), body: JSON.parse(f.body) }));
   // What the owner asked about this item, with where each request stands.
   const requests = (yield* sql.all<{ job_id: string; text: string; mode: string; seq: number; state: string }>(
-    "SELECT a.job_id, a.text, a.mode, a.seq, j.state FROM asks a JOIN jobs j ON j.id = a.job_id WHERE a.subject = ? ORDER BY a.seq",
-    id,
+    "SELECT a.job_id, a.text, a.mode, a.seq, j.state FROM asks a JOIN jobs j ON j.id = a.job_id WHERE a.subject IN (SELECT value FROM json_each(?)) ORDER BY a.seq",
+    ids,
   )).map((r) => ({ jobId: r.job_id, text: r.text, mode: r.mode, seq: r.seq, state: r.state }));
-  const investigations = (yield* sql.all<{ id: string; state: string; result: string | null; created_seq: number; reason: string | null }>(
-    "SELECT id, state, result, created_seq, reason FROM jobs WHERE kind = 'investigation' AND subject = ? ORDER BY created_seq",
-    id,
-  )).map((j) => ({ jobId: j.id, state: j.state, reason: j.reason, seq: j.created_seq, result: j.result ? JSON.parse(j.result) : null }));
-  const corrections = (yield* sql.all<{ seq: number; app: string; job_id: string; text: string; date: string }>("SELECT * FROM corrections WHERE subject = ? ORDER BY seq", id)).map((c) => ({
+  const investigations = (yield* sql.all<{ id: string; subject: string; members: string | null; originalTitle: string | null; environment: string | null; state: string; result: string | null; created_seq: number; reason: string | null }>(
+    "SELECT id, subject, state, result, created_seq, reason, json_extract(inputs, '$.group.members') AS members, json_extract(inputs, '$.title') AS originalTitle, json_extract(inputs, '$.environment') AS environment FROM jobs WHERE kind = 'investigation' AND subject IN (SELECT value FROM json_each(?)) ORDER BY created_seq",
+    ids,
+  )).map((j) => ({ jobId: j.id, subject: j.subject, members: j.members ? JSON.parse(j.members) as string[] : null, originalTitle: j.originalTitle, environment: j.environment, state: j.state, reason: j.reason, seq: j.created_seq, result: j.result ? JSON.parse(j.result) : null }));
+  const corrections = (yield* sql.all<{ seq: number; app: string; job_id: string; text: string; date: string }>("SELECT * FROM corrections WHERE subject IN (SELECT value FROM json_each(?)) ORDER BY seq", ids)).map((c) => ({
     seq: c.seq, app: c.app, jobId: c.job_id, text: c.text, date: c.date,}));
-  return { incident: row, history, findings, requests, investigations, turns: yield* turns("subject", id), corrections, promptTarget: yield* target(id), label: yield* label(id) }; });
+  return { incident: row, history, findings, requests, investigations, turns: yield* turns("subject", subjects), corrections, promptTarget: yield* target(id), label: yield* label(id) }; });
 
 /** Questions and their answers, in the order they were asked. */
-export const turns = Effect.fnUntraced(function* (by: "subject" | "job_id", value: string) {
+export const turns = Effect.fnUntraced(function* (by: "subject" | "job_id", value: string | ReadonlyArray<string>) {
   return (yield* sql.all<{ key: string; seq: number; text: string; state: string; session_id: string | null; answer: string | null; reason: string | null; job_id: string; reads: number }>(
-    `SELECT a.*, (SELECT count(*) FROM evidence e JOIN work k ON k.run_id = e.run_id WHERE k.ask_key = a.key) AS reads FROM asks a WHERE a.${by} = ? ORDER BY a.seq`,
-    value))
+    `SELECT a.*, (SELECT count(*) FROM evidence e JOIN work k ON k.run_id = e.run_id WHERE k.ask_key = a.key) AS reads FROM asks a WHERE a.${by} IN (SELECT value FROM json_each(?)) ORDER BY a.seq`,
+    JSON.stringify(typeof value === "string" ? [value] : value)))
     // `reads`: how many pieces of evidence the responder actually read for this answer. An answer cites none.
     .map((a) => ({ askSeq: a.seq, jobId: a.job_id, text: a.text, sessionId: a.session_id, state: a.state, answer: a.answer, reason: a.reason, reads: a.reads })); });
 
@@ -340,15 +355,16 @@ export const label = Effect.fnUntraced(function* (subject: string) {
 export const focus = Effect.fn("focus")(function* (subject: string) {
   const name = yield* label(subject);
   if (name === null) return yield* apiError(404, "no such subject");
-  return { subject, label: name, promptTarget: yield* target(subject, true), requestKey: `rk_${randomBytes(12).toString("hex")}` }; });
+  return { subject, label: name, promptTarget: yield* target(yield* leadOf(subject), true), requestKey: `rk_${randomBytes(12).toString("hex")}` }; });
 
 /** POST /v2/ask: the redacted intent and its job are durable before the reply; a key answers the same way forever. */
 export const ask = Effect.fn("ask")(function* (body: Record<string, unknown>) {
-  const { subject, text, mode } = body;
-  if (!Predicate.isString(subject) || (yield* label(subject)) === null) return yield* apiError(400, "unknown subject");
+  const { subject: requested, text, mode } = body;
+  if (!Predicate.isString(requested) || (yield* label(requested)) === null) return yield* apiError(400, "unknown subject");
   if (!Predicate.isString(text) || !text.trim() || text.length > 4000) return yield* apiError(400, "text is required (at most 4,000 characters)");
   if (mode !== "auto" && mode !== "new" && mode !== "continue") return yield* apiError(400, "mode is auto, new or continue");
   const result = (r: { subject: string; job_id: string; mode: string }) => ({ jobId: r.job_id, target: { subject: r.subject, mode: r.mode, jobId: r.job_id } });
+  const subject = requested;
   const cleaned = clean(text.trim(), 4000), digest = createHash("sha256").update(JSON.stringify([subject, text, mode])).digest("hex");
   const plan: Plan<{ jobId: string; target: { subject: string; mode: string; jobId: string } }, ApiError, Store | AppConfig> = {
     op: "ask",
@@ -356,6 +372,7 @@ export const ask = Effect.fn("ask")(function* (body: Record<string, unknown>) {
     body: { text, mode },
     change: (w, key) => Effect.gen(function* () {
         // Decided inside the receipt: a replay answers as the first request did, whatever happened since.
+        const subject = yield* leadOf(requested);
         const open = (yield* target(subject, true)).jobId;
         if (mode === "continue" && !open) return yield* apiError(409, "there is no conversation on this subject that can continue");
         const effective = mode === "new" || !open ? "new" : "continue";

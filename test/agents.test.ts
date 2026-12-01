@@ -15,6 +15,7 @@ import { brief } from "../src/brief.ts";
 import { parseConfig } from "../src/config.ts";
 import { json, type Clean } from "../src/store.ts";
 import { Tools, type Owner } from "../src/tools.ts";
+import { archiveBacklog } from "../src/worker-panel.ts";
 import { clock } from "../src/clock.ts";
 import { run, withConfig, withStore } from "./effect.ts";
 
@@ -108,6 +109,26 @@ test("class: a playbook file is the database's corrections, rebuilt whole, whate
     }),
     { numRuns: 40 },
   );
+});
+
+test("upgrading archives recorded worker sessions once and preserves explicit handoffs", async () => {
+  const { dataDir } = rig();
+  const archived: string[] = [];
+  await run(withStore(dataDir, (store) => Effect.gen(function* () {
+    yield* store.tx((w) => Effect.gen(function* () {
+      const seq = yield* w.event("job", null, {});
+      yield* w.run("INSERT INTO jobs (id, kind, subject, title, state, created_seq) VALUES ('job_x', 'investigation', 'inc_a', 'A', 'completed', ?)", seq);
+      yield* w.run("INSERT INTO runs (id, job_id, attempt, session_id, state, calls, code, started_ms) VALUES ('run_x', 'job_x', 1, 'ses_worker', 'terminal', 0, ?, 0)", json({}));
+      yield* w.event("opened", null, { sessionId: "ses_owner" });
+    }));
+    yield* store.permit("peer", null, { doctor: "ses_doctor" });
+    yield* store.permit("peer", null, { lens: "ses_lens" });
+    yield* store.permit("peer", null, { lens: "msg_prompt" });
+    const peer = { archive: (_: unknown, id: string) => Effect.sync(() => { archived.push(id); }) };
+    yield* archiveBacklog(peer, store);
+    yield* archiveBacklog(peer, store);
+    assert.deepEqual(archived.sort(), ["ses_doctor", "ses_lens", "ses_worker"]);
+  })));
 });
 
 test("class: the owner tools never serve a session Overwatch runs, in any role, and need the peer to know the session", async () => {

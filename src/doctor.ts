@@ -10,6 +10,7 @@ import { effect, outbound, run as exec, secret } from "./exec.ts";
 import { LABEL, launchctl } from "./launchd.ts";
 import { validate } from "./datadog.ts";
 import { kubectl } from "./kube.ts";
+import { createWorkerSession } from "./worker-panel.ts";
 import { after, OpenCodeClient, type OpenCode } from "./opencode.ts";
 import { clean, errorText } from "./redact.ts";
 import type { StoreShape } from "./store.ts";
@@ -75,7 +76,7 @@ export const doctor = Effect.fn("doctor")(function* (store: StoreShape | null, e
   yield* check("model", `Check that the model ${config.opencode.model ?? "(opencode.model)"} answers in OpenCode`, Effect.gen(function* () {
     const peer = yield* need, session = `ses_${randomBytes(12).toString("hex")}`, message = `msg_${randomBytes(12).toString("hex")}`;
     if (!store) return yield* failed("the model check needs the database: run doctor with the service running, or with it stopped");
-    yield* peer.createSession(yield* store.permit("peer", null, { doctor: session }), { id: session, title: "Overwatch doctor check", agent: "ow-investigator", model: config.opencode.model, directory: emptyDir });
+    yield* createWorkerSession(peer, store, yield* store.permit("peer", null, { doctor: session }), { id: session, title: "Overwatch doctor check", agent: "ow-investigator", model: config.opencode.model, directory: emptyDir });
     yield* peer.prompt(yield* store.permit("peer", null, { doctor: message }), session, { id: message, text: "Reply with one word: ready." });
     const done = yield* peer.messages(session).pipe(Effect.map((history) => after(history, message)), Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (a) => a.idle }), Effect.timeoutOption("2 minutes"));
     if (done._tag === "None") return yield* failed(`the model ${config.opencode.model} did not answer within two minutes`);

@@ -353,6 +353,12 @@ The next investigation of the same app is given your notes on the problem, the a
 earlier cases (those with the same words first), as data to weigh. An app's page shows *What Overwatch knows from
 before*. Corrections (`y`, the playbook) remain your authoritative guidance.
 
+## Investigations to review
+
+The inbox lists each finished investigation under **Investigations to review**, including earlier results and inconclusive ones.
+Open a result to see the readings, evidence and challenger. Choose **Mark reviewed** when you finish. Opening a result,
+putting an issue away, or restarting Overwatch keeps it on the list. Each later investigation gets its own review entry.
+
 ## Problems that share a cause
 
 Several problems are often one thing seen from different places. A problem's page lists **related problems** with
@@ -360,11 +366,17 @@ why (the same release and commit, the same words in another environment, the sam
 group with its own page (`#/causes/<id>`): Overwatch makes one when the facts are strong on their own (two or more
 problems first seen within a day of one release whose evidence points at the same commit; or the same words in more
 than one environment); readings can name problems that share their cause (`same_cause_as`), and a cause is made
-when at least half of the agreeing readings name the same one; an OpenCode session can name a root cause or a design
-issue with `ow_group`; and you can group related problems from a problem's page. A cause changes nothing about its
-problems: it reads them together, can be asked about in the bar and opened in OpenCode, and can be dissolved.
+when at least half of the agreeing readings cite observations from both problems in a shared-cause claim; an OpenCode session can name a root cause or a design
+issue with `ow_group`; and you can group related problems from a problem's page. Related issues appear under their oldest admitted member in the inbox. Overlapping causes share a lead.
+Opening a grouped issue takes you to its lead, where you can read the members’ notes, conversations and investigations. Links to earlier results still open the original investigation. New investigations read a frozen sample of the members’ telemetry and each environment’s deployed revision. The group uses the largest configured reader count. Automatic work pins its code and live tools to an environment enabled for investigation.
+Follow a member link to see its counts, deployment and disposition or act on that individual issue. For apps with fixes enabled, **Verify this issue for a fix** gathers evidence against that member’s deployment and adds the result to the shared history. The cause page lets you
+mark all its open issues done or dissolve the link.
 
 ## Questions, OpenCode and playbooks
+
+Overwatch archives its background OpenCode sessions before sending the first prompt. Archived sessions can still read
+evidence and file findings. Overwatch also archives older recorded investigation workers in batches. **Open in OpenCode**
+creates a visible session for you to continue.
 
 A **question** from the bar is answered by an agent (`ow-responder`) that can read the subject's evidence, the
 code and the release, look further with the exploring tools, and change nothing. A problem's page keeps the
